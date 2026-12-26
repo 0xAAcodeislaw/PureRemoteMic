@@ -237,7 +237,22 @@ enum CoreAudioHelper {
     }
 }
 
+enum VirtualAudioReconfigurePolicy {
+    /// 仅在引擎已停止或绑定输出设备偏离目标时才需要重建，避免 macOS 异步补发的良性通知引发死循环。
+    static func shouldReconfigure(
+        isEngineRunning: Bool,
+        boundDeviceID: AudioDeviceID?,
+        targetDeviceID: AudioDeviceID
+    ) -> Bool {
+        guard isEngineRunning else { return true }
+        guard let boundDeviceID else { return true }
+        return boundDeviceID != targetDeviceID
+    }
+}
+
 final class VirtualAudioEngine {
+    var onRunningStateChanged: ((Bool) -> Void)?
+
     private let engineQueue = DispatchQueue(label: "com.pureremotemic.audio", qos: .userInitiated)
     private let sourceFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
@@ -250,6 +265,7 @@ final class VirtualAudioEngine {
     private var player: AVAudioPlayerNode?
     private var selectedDevice: AudioDeviceInfo?
     private var configObserver: NSObjectProtocol?
+    private var pendingReconfigureWorkItem: DispatchWorkItem?
     private var isReady = false
 
     deinit {
@@ -342,10 +358,6 @@ final class VirtualAudioEngine {
         }
 
         let newEngine = AVAudioEngine()
-        let newPlayer = AVAudioPlayerNode()
-        newEngine.attach(newPlayer)
-        newEngine.connect(newPlayer, to: newEngine.mainMixerNode, format: sourceFormat)
-
         guard let outputUnit = newEngine.outputNode.audioUnit else {
             return
         }
@@ -360,6 +372,10 @@ final class VirtualAudioEngine {
             UInt32(MemoryLayout<AudioDeviceID>.size)
         )
         guard setStatus == noErr else { return }
+
+        let newPlayer = AVAudioPlayerNode()
+        newEngine.attach(newPlayer)
+        newEngine.connect(newPlayer, to: newEngine.mainMixerNode, format: sourceFormat)
 
         newEngine.prepare()
         var startError: NSError?
@@ -377,19 +393,65 @@ final class VirtualAudioEngine {
             forName: .AVAudioEngineConfigurationChange,
             object: newEngine,
             queue: nil
-        ) { [weak self] _ in
-            self?.engineQueue.async { [weak self] in
-                guard let self, let device = self.selectedDevice else { return }
-                self.configureOnQueue(device: device)
+        ) { [weak self, weak newEngine] _ in
+            self?.engineQueue.async { [weak self, weak newEngine] in
+                guard let self,
+                      let currentEngine = self.engine,
+                      let notifyingEngine = newEngine,
+                      currentEngine === notifyingEngine,
+                      let targetDevice = self.selectedDevice
+                else { return }
+                let boundID = self.currentOutputDeviceID(for: currentEngine)
+                guard VirtualAudioReconfigurePolicy.shouldReconfigure(
+                    isEngineRunning: currentEngine.isRunning,
+                    boundDeviceID: boundID,
+                    targetDeviceID: targetDevice.id
+                ) else {
+                    return
+                }
+                self.scheduleReconfigureOnQueue(device: targetDevice)
             }
         }
 
         engine = newEngine
         player = newPlayer
         isReady = true
+        notifyRunningState(true)
+    }
+
+    private func scheduleReconfigureOnQueue(device: AudioDeviceInfo) {
+        pendingReconfigureWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingReconfigureWorkItem = nil
+            guard let current = self.selectedDevice, current.uid == device.uid else { return }
+            self.configureOnQueue(device: current)
+        }
+        pendingReconfigureWorkItem = item
+        engineQueue.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    private func currentOutputDeviceID(for engine: AVAudioEngine) -> AudioDeviceID? {
+        guard let outputUnit = engine.outputNode.audioUnit else { return nil }
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioUnitGetProperty(
+            outputUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &deviceID,
+            &size
+        ) == noErr, deviceID != kAudioObjectUnknown else {
+            return nil
+        }
+        return deviceID
     }
 
     private func teardownOnQueue() {
+        pendingReconfigureWorkItem?.cancel()
+        pendingReconfigureWorkItem = nil
+        let wasReady = isReady
         isReady = false
         if let observer = configObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -399,6 +461,16 @@ final class VirtualAudioEngine {
         engine?.stop()
         player = nil
         engine = nil
+        if wasReady {
+            notifyRunningState(false)
+        }
+    }
+
+    private func notifyRunningState(_ ready: Bool) {
+        let callback = onRunningStateChanged
+        DispatchQueue.main.async {
+            callback?(ready)
+        }
     }
 
     private func makeBuffer(samples: [Int16], gainPercent: Double) -> AVAudioPCMBuffer? {

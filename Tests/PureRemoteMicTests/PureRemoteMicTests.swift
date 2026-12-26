@@ -208,11 +208,35 @@ struct PureRemoteMicTests {
         defaults.set(Data(legacyJSON.utf8), forKey: SettingsStore.storageKey)
 
         let store = SettingsStore(defaults: defaults)
-        let migrated = store.load()
-        #expect(migrated.settingsVersion == AppSettings.currentVersion)
-        #expect(migrated.outputGainPercent == 400)
-        #expect(migrated.autoSwitchDefaultInput == true)
-        #expect(migrated.selectedOutputDeviceUID == "MiRemoteV2ch_UID")
+        let reloaded = store.load()
+        #expect(reloaded.settingsVersion == AppSettings.currentVersion)
+        #expect(reloaded.outputGainPercent == 400)
+        #expect(reloaded.autoSwitchDefaultInput == true)
+        #expect(reloaded.selectedOutputDeviceUID == "MiRemoteV2ch_UID")
+    }
+
+    @Test("音频引擎配置变更重连策略避免死循环")
+    func virtualAudioReconfigurePolicy() {
+        #expect(!VirtualAudioReconfigurePolicy.shouldReconfigure(
+            isEngineRunning: true,
+            boundDeviceID: 66,
+            targetDeviceID: 66
+        ))
+        #expect(VirtualAudioReconfigurePolicy.shouldReconfigure(
+            isEngineRunning: false,
+            boundDeviceID: 66,
+            targetDeviceID: 66
+        ))
+        #expect(VirtualAudioReconfigurePolicy.shouldReconfigure(
+            isEngineRunning: true,
+            boundDeviceID: 113,
+            targetDeviceID: 66
+        ))
+        #expect(VirtualAudioReconfigurePolicy.shouldReconfigure(
+            isEngineRunning: true,
+            boundDeviceID: nil,
+            targetDeviceID: 66
+        ))
     }
 }
 

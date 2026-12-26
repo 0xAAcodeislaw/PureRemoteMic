@@ -455,6 +455,17 @@ public struct MainWindowView: View {
                         set: { model.setAutoSwitchDefaultInput($0) }
                     )
                 )
+
+                if let device = model.selectedOutputDevice {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(model.isAudioEngineReady ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(model.isAudioEngineReady ? "音频引擎运行中 · \(device.name)" : "音频引擎未就绪")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("音量增益与测试") {

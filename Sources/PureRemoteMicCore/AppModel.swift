@@ -17,6 +17,7 @@ public final class AppModel: ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var activeButtons: Set<RemoteButton> = []
     @Published var availableOutputDevices: [AudioDeviceInfo] = []
+    @Published var isAudioEngineReady = false
     @Published var currentDefaultInputName: String = "未知"
     @Published var currentDefaultInputUID: String?
     @Published var inputMonitoringGranted = false
@@ -136,6 +137,9 @@ public final class AppModel: ObservableObject {
         hasStarted = true
 
         applyAppearance()
+        audioEngine.onRunningStateChanged = { [weak self] ready in
+            self?.isAudioEngineReady = ready
+        }
         refreshAudioDevices()
         refreshPermissions()
         configureAudioOutput()
