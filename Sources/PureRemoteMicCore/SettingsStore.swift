@@ -1,4 +1,37 @@
+import AppKit
 import Foundation
+
+public enum AppAppearance: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
 
 struct AppSettings: Codable, Equatable {
     static let currentVersion = 2
@@ -11,6 +44,7 @@ struct AppSettings: Codable, Equatable {
     var outputGainPercent: Double = AppSettings.defaultGainPercent
     var autoSwitchDefaultInput: Bool = true
     var fallbackInputDeviceUID: String? = nil
+    var appearance: AppAppearance = .system
     var voiceKeyMode: VoiceKeyMode = .function
     var voiceTriggerStyle: VoiceTriggerStyle = .holdToTalk
     var lastPeripheralUUID: String? = nil
@@ -25,6 +59,7 @@ struct AppSettings: Codable, Equatable {
         outputGainPercent: Double = AppSettings.defaultGainPercent,
         autoSwitchDefaultInput: Bool = true,
         fallbackInputDeviceUID: String? = nil,
+        appearance: AppAppearance = .system,
         voiceKeyMode: VoiceKeyMode = .function,
         voiceTriggerStyle: VoiceTriggerStyle = .holdToTalk,
         lastPeripheralUUID: String? = nil,
@@ -36,6 +71,7 @@ struct AppSettings: Codable, Equatable {
         self.outputGainPercent = outputGainPercent
         self.autoSwitchDefaultInput = autoSwitchDefaultInput
         self.fallbackInputDeviceUID = fallbackInputDeviceUID
+        self.appearance = appearance
         self.voiceKeyMode = voiceKeyMode
         self.voiceTriggerStyle = voiceTriggerStyle
         self.lastPeripheralUUID = lastPeripheralUUID
@@ -51,6 +87,7 @@ struct AppSettings: Codable, Equatable {
         self.outputGainPercent = try container.decodeIfPresent(Double.self, forKey: .outputGainPercent) ?? AppSettings.defaultGainPercent
         self.autoSwitchDefaultInput = try container.decodeIfPresent(Bool.self, forKey: .autoSwitchDefaultInput) ?? true
         self.fallbackInputDeviceUID = try container.decodeIfPresent(String.self, forKey: .fallbackInputDeviceUID)
+        self.appearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         self.voiceKeyMode = try container.decodeIfPresent(VoiceKeyMode.self, forKey: .voiceKeyMode) ?? .function
         self.voiceTriggerStyle = try container.decodeIfPresent(VoiceTriggerStyle.self, forKey: .voiceTriggerStyle) ?? .holdToTalk
         self.lastPeripheralUUID = try container.decodeIfPresent(String.self, forKey: .lastPeripheralUUID)

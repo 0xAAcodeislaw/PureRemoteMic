@@ -108,10 +108,41 @@ public struct MainWindowView: View {
 
             Spacer()
 
+            appearanceMenuButton
+
             deviceStatusCard
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    private var appearanceMenuButton: some View {
+        Menu {
+            ForEach(AppAppearance.allCases) { appearance in
+                Button {
+                    model.setAppearance(appearance)
+                } label: {
+                    HStack {
+                        Label(appearance.displayName, systemImage: appearance.systemImage)
+                        if model.settings.appearance == appearance {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: model.settings.appearance.systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.055))
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("切换外观主题（跟随系统 / 浅色 / 深色）")
     }
 
     private var deviceStatusCard: some View {
@@ -475,6 +506,16 @@ public struct MainWindowView: View {
                     get: { model.launchAtLogin },
                     set: { model.toggleLaunchAtLogin($0) }
                 ))
+
+                Picker("外观主题", selection: Binding(
+                    get: { model.settings.appearance },
+                    set: { model.setAppearance($0) }
+                )) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Text(appearance.displayName).tag(appearance)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
 
             Section("系统权限") {

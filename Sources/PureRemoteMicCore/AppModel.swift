@@ -129,6 +129,7 @@ public final class AppModel: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
 
+        applyAppearance()
         refreshAudioDevices()
         refreshPermissions()
         configureAudioOutput()
@@ -302,6 +303,16 @@ public final class AppModel: ObservableObject {
             // 若在未正式签名或非标准路径下运行，刷新真实状态即可
         }
         refreshLaunchAtLoginStatus()
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        settings.appearance = appearance
+        settingsStore.save(settings)
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        NSApp?.appearance = settings.appearance.nsAppearance
     }
 
     // MARK: - 内部协调

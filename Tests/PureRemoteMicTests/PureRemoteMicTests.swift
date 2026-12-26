@@ -178,14 +178,21 @@ struct PureRemoteMicTests {
 
         settings.outputGainPercent = 180
         settings.voiceKeyMode = .rightOption
+        settings.appearance = .dark
         settings.updateButtonForTest(.tv, .missionControl)
         store.save(settings)
 
         let reloaded = store.load()
         #expect(reloaded.outputGainPercent == 180)
         #expect(reloaded.voiceKeyMode == .rightOption)
+        #expect(reloaded.appearance == .dark)
         #expect(reloaded.autoSwitchDefaultInput == true)
         #expect(reloaded.config(for: .tv).singleClick == .missionControl)
+
+        var lightSettings = reloaded
+        lightSettings.appearance = .light
+        store.save(lightSettings)
+        #expect(store.load().appearance == .light)
     }
 
     @Test("默认增益 400% 且旧版 v1 配置自动迁移")
