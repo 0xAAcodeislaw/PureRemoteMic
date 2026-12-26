@@ -306,13 +306,60 @@ final class HIDRemoteListener {
     private var longPressTimers: [RemoteButton: DispatchWorkItem] = [:]
     private var repeatTimers: [RemoteButton: DispatchSourceTimer] = [:]
 
-    private static let doubleClickDelay: TimeInterval = 0.26
-    private static let longPressDelay: TimeInterval = 0.45
-    private static let repeatInitialDelay: TimeInterval = 0.38
-    private static let repeatInterval: TimeInterval = 0.095
+    private let doubleClickDelay: TimeInterval
+    private let longPressDelay: TimeInterval
+    private let repeatInitialDelay: TimeInterval
+    private let repeatInterval: TimeInterval
 
-    init(configProvider: @escaping () -> (enabled: Bool, configs: [RemoteButton: ButtonConfig])) {
+    init(
+        doubleClickDelay: TimeInterval = 0.26,
+        longPressDelay: TimeInterval = 0.45,
+        repeatInitialDelay: TimeInterval = 0.38,
+        repeatInterval: TimeInterval = 0.095,
+        configProvider: @escaping () -> (enabled: Bool, configs: [RemoteButton: ButtonConfig])
+    ) {
+        self.doubleClickDelay = doubleClickDelay
+        self.longPressDelay = longPressDelay
+        self.repeatInitialDelay = repeatInitialDelay
+        self.repeatInterval = repeatInterval
         self.configProvider = configProvider
+    }
+
+    /// 供端到端模拟测试直接注入真实 7 字节 RC003 HID 报文，走完整 prearm → dedup → 手势/连发 → 回调链路。
+    func simulateHIDReport(
+        devicePointer: UInt = 0xCAFE,
+        reportID: UInt32 = 1,
+        usages: [UInt16],
+        timestampNanoseconds: UInt64
+    ) {
+        var bytes: [UInt8] = [UInt8(reportID)]
+        for usage in usages.prefix(3) {
+            bytes.append(UInt8(usage & 0xFF))
+            bytes.append(UInt8((usage >> 8) & 0xFF))
+        }
+        while bytes.count < 7 {
+            bytes.append(0)
+        }
+        simulateRawHIDPacket(
+            devicePointer: devicePointer,
+            reportID: reportID,
+            data: Data(bytes),
+            timestampNanoseconds: timestampNanoseconds
+        )
+    }
+
+    func simulateRawHIDPacket(
+        devicePointer: UInt = 0xCAFE,
+        reportID: UInt32 = 1,
+        data: Data,
+        timestampNanoseconds: UInt64
+    ) {
+        handleRawReport(
+            devicePointer: devicePointer,
+            reportID: reportID,
+            data: data,
+            timestampNanoseconds: timestampNanoseconds
+        )
     }
 
     deinit {
@@ -578,7 +625,7 @@ final class HIDRemoteListener {
                     self.executeGestureCommands(cmds, configs: currentConfigs)
                 }
                 doubleClickTimers[button] = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleClickDelay, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.doubleClickDelay, execute: item)
 
             case .cancelDoubleClickTimeout(let button):
                 doubleClickTimers[button]?.cancel()
@@ -593,7 +640,7 @@ final class HIDRemoteListener {
                     self.executeGestureCommands(cmds, configs: currentConfigs)
                 }
                 longPressTimers[button] = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.longPressDelay, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.longPressDelay, execute: item)
 
             case .cancelLongPressTimeout(let button):
                 longPressTimers[button]?.cancel()
@@ -612,7 +659,7 @@ final class HIDRemoteListener {
     private func startRepeatTimer(for button: RemoteButton, action: ButtonAction) {
         stopRepeatTimer(for: button)
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + Self.repeatInitialDelay, repeating: Self.repeatInterval)
+        timer.schedule(deadline: .now() + self.repeatInitialDelay, repeating: self.repeatInterval)
         timer.setEventHandler { [weak self] in
             guard let self, self.activeButtons.contains(button) else {
                 self?.stopRepeatTimer(for: button)

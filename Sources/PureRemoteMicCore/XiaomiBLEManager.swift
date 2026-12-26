@@ -92,6 +92,8 @@ final class XiaomiBLEManager: NSObject {
     private var audioWatchdogWorkItem: DispatchWorkItem?
     private var decodedFrameCount = 0
     private var batteryPollTimer: Timer?
+    var simulatedWriteHandler: ((Data) -> Void)?
+    var simulatedAudioWatchdogTimeout: TimeInterval = 2.5
     private var reconnectAttempt = 0
     private var workspaceObservers: [NSObjectProtocol] = []
 
@@ -391,12 +393,16 @@ final class XiaomiBLEManager: NSObject {
             }
 
         case 0x08:
-            guard capabilitiesConfirmed, let peripheral, let transmitChar else { return }
+            guard capabilitiesConfirmed else { return }
             let openCommand = ATVVProtocol.microphoneOpen(
                 version: capabilities.version,
                 codec: capabilities.selectedCodec
             )
-            writeATVVCommand(openCommand, on: peripheral, to: transmitChar)
+            if let simulatedWriteHandler {
+                simulatedWriteHandler(openCommand)
+            } else if let peripheral, let transmitChar {
+                writeATVVCommand(openCommand, on: peripheral, to: transmitChar)
+            }
 
         case 0x04:
             guard capabilitiesConfirmed else { return }
@@ -461,7 +467,19 @@ final class XiaomiBLEManager: NSObject {
             self.stopStreaming(reason: "silence_watchdog")
         }
         audioWatchdogWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + simulatedAudioWatchdogTimeout, execute: item)
+    }
+
+    func simulateControlPacket(_ data: Data) {
+        handleControl(data)
+    }
+
+    func simulateAudioPacket(_ data: Data) {
+        handleAudio(data)
+    }
+
+    func simulateCapabilitiesAndReady(_ data: Data) {
+        handleControl(data)
     }
 
     private func startStreaming(forceReset: Bool = false, reason: String = "unknown") {

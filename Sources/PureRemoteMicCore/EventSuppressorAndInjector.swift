@@ -126,6 +126,11 @@ final class NativeEventSuppressor {
         return Unmanaged.passUnretained(event)
     }
 
+    /// 供端到端模拟测试使用：返回 true 表示事件被拦截吞掉，false 表示放行。
+    func processEventForTesting(type: CGEventType, event: CGEvent) -> Bool {
+        handleTapEvent(type: type, event: event) == nil
+    }
+
     private func decode(type: CGEventType, event: CGEvent) -> RemoteNativeEvent? {
         if type.rawValue == Self.systemDefinedEventTypeRawValue {
             guard let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == 8 else {
@@ -143,9 +148,20 @@ final class NativeEventSuppressor {
     }
 }
 
+enum RecordedInjectedEvent: Equatable {
+    case key(keyCode: CGKeyCode, isDown: Bool, flags: UInt64, userData: Int64)
+    case flagsChanged(keyCode: CGKeyCode, flags: UInt64, userData: Int64)
+    case systemKey(keyType: Int32, isDown: Bool, userData: Int64)
+    case scroll(lines: Int32, userData: Int64)
+}
+
 // MARK: - 按键动作与语音键软件注入器
 
 enum ActionInjector {
+    static let contextualMenuKeyCode: CGKeyCode = 110
+    /// 供模拟测试拦截真实构造完成的 CGEvent，避免向用户当前桌面发送真实按键。
+    static var testEventRecorder: ((RecordedInjectedEvent) -> Void)?
+
     static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
     }
@@ -184,7 +200,8 @@ enum ActionInjector {
         case .arrowRight:
             postKey(124)
         case .contextMenu:
-            postRightClickAtCursor()
+            // 对齐上游 KeyboardInjector：使用 macOS 原生上下文菜单键（110），避免盲点鼠标位置。
+            postKey(contextualMenuKeyCode)
         case .volumeUp:
             postSystemKey(0) // NX_KEYTYPE_SOUND_UP
         case .volumeDown:
@@ -253,53 +270,98 @@ enum ActionInjector {
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
         else { return }
-        down.flags = flags
-        up.flags = flags
+        // 对齐上游 ShortcutEventSequence：方向键（123...126）需显式携带 Fn + NumericPad 位。
+        var effectiveFlags = flags
+        if (123...126).contains(keyCode) {
+            effectiveFlags.formUnion([.maskSecondaryFn, .maskNumericPad])
+        }
+        down.flags = effectiveFlags
+        up.flags = effectiveFlags
         down.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
         up.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+
+        if let recorder = testEventRecorder {
+            recorder(.key(
+                keyCode: keyCode,
+                isDown: true,
+                flags: down.flags.rawValue,
+                userData: down.getIntegerValueField(.eventSourceUserData)
+            ))
+            recorder(.key(
+                keyCode: keyCode,
+                isDown: false,
+                flags: up.flags.rawValue,
+                userData: up.getIntegerValueField(.eventSourceUserData)
+            ))
+            return
+        }
+
         down.post(tap: .cghidEventTap)
         usleep(12_000)
         up.post(tap: .cghidEventTap)
     }
 
-    /// 完整发送组合快捷键的修饰键按下/松开边沿（flagsChanged），确保 Electron/聊天/AI 工具稳定识别。
+    /// 完整发送组合快捷键的修饰键按下/松开边沿（含左右设备侧位），
+    /// 确保 Electron/聊天/AI 工具稳定识别，同时不携带残留的伪 Fn 位。
     static func postShortcut(
         _ keyCode: CGKeyCode,
         modifiers: CGEventFlags,
         extraKeyFlags: CGEventFlags = []
     ) {
         let source = CGEventSource(stateID: .hidSystemState)
-        let modifierSpecs: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
-            (.maskControl, 59),
-            (.maskAlternate, 58),
-            (.maskShift, 56),
-            (.maskCommand, 55),
+        let modifierSpecs: [(flag: CGEventFlags, deviceBit: CGEventFlags, keyCode: CGKeyCode)] = [
+            (.maskControl, CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK)), 59),
+            (.maskAlternate, CGEventFlags(rawValue: UInt64(NX_DEVICELALTKEYMASK)), 58),
+            (.maskShift, CGEventFlags(rawValue: UInt64(NX_DEVICELSHIFTKEYMASK)), 56),
+            (.maskCommand, CGEventFlags(rawValue: UInt64(NX_DEVICELCMDKEYMASK)), 55),
         ]
         let activeModifiers = modifierSpecs.filter { modifiers.contains($0.flag) }
 
         var currentFlags: CGEventFlags = []
         for spec in activeModifiers {
             currentFlags.insert(spec.flag)
+            currentFlags.insert(spec.deviceBit)
             if let modDown = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: true) {
                 modDown.type = .flagsChanged
                 modDown.flags = currentFlags
                 modDown.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
-                modDown.post(tap: .cghidEventTap)
+                if let recorder = testEventRecorder {
+                    recorder(.flagsChanged(
+                        keyCode: spec.keyCode,
+                        flags: modDown.flags.rawValue,
+                        userData: modDown.getIntegerValueField(.eventSourceUserData)
+                    ))
+                } else {
+                    modDown.post(tap: .cghidEventTap)
+                }
             }
         }
-        usleep(5_000)
+        if testEventRecorder == nil {
+            usleep(5_000)
+        }
 
-        let combinedFlags = modifiers.union(extraKeyFlags)
+        let combinedFlags = currentFlags.union(extraKeyFlags)
         postKey(keyCode, flags: combinedFlags)
 
-        usleep(5_000)
+        if testEventRecorder == nil {
+            usleep(5_000)
+        }
         for spec in activeModifiers.reversed() {
             currentFlags.remove(spec.flag)
+            currentFlags.remove(spec.deviceBit)
             if let modUp = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: false) {
                 modUp.type = .flagsChanged
                 modUp.flags = currentFlags
                 modUp.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
-                modUp.post(tap: .cghidEventTap)
+                if let recorder = testEventRecorder {
+                    recorder(.flagsChanged(
+                        keyCode: spec.keyCode,
+                        flags: modUp.flags.rawValue,
+                        userData: modUp.getIntegerValueField(.eventSourceUserData)
+                    ))
+                } else {
+                    modUp.post(tap: .cghidEventTap)
+                }
             }
         }
     }
@@ -312,6 +374,14 @@ enum ActionInjector {
         event.type = .flagsChanged
         event.flags = isDown ? mode.eventFlags : []
         event.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+        if let recorder = testEventRecorder {
+            recorder(.flagsChanged(
+                keyCode: mode.keyCode,
+                flags: event.flags.rawValue,
+                userData: event.getIntegerValueField(.eventSourceUserData)
+            ))
+            return
+        }
         event.post(tap: .cghidEventTap)
     }
 
@@ -337,7 +407,15 @@ enum ActionInjector {
                 data2: -1
             ), let cgEvent = nsEvent.cgEvent else { continue }
             cgEvent.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
-            cgEvent.post(tap: .cghidEventTap)
+            if let recorder = testEventRecorder {
+                recorder(.systemKey(
+                    keyType: keyType,
+                    isDown: state == 0xA,
+                    userData: cgEvent.getIntegerValueField(.eventSourceUserData)
+                ))
+            } else {
+                cgEvent.post(tap: .cghidEventTap)
+            }
         }
     }
 
@@ -365,6 +443,13 @@ enum ActionInjector {
             wheel3: 0
         ) else { return }
         event.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+        if let recorder = testEventRecorder {
+            recorder(.scroll(
+                lines: lines,
+                userData: event.getIntegerValueField(.eventSourceUserData)
+            ))
+            return
+        }
         event.post(tap: .cghidEventTap)
     }
 }
