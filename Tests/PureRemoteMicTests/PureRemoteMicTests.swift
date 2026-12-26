@@ -184,7 +184,28 @@ struct PureRemoteMicTests {
         let reloaded = store.load()
         #expect(reloaded.outputGainPercent == 180)
         #expect(reloaded.voiceKeyMode == .rightOption)
+        #expect(reloaded.autoSwitchDefaultInput == true)
         #expect(reloaded.config(for: .tv).singleClick == .missionControl)
+    }
+
+    @Test("默认增益 400% 且旧版 v1 配置自动迁移")
+    func settingsV1MigrationToV2() throws {
+        #expect(AppSettings.defaults.outputGainPercent == 400)
+        #expect(AppSettings.defaults.autoSwitchDefaultInput == true)
+
+        let suiteName = "com.pureremotemic.tests.migration.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacyJSON = #"{"outputGainPercent":100,"selectedOutputDeviceUID":"MiRemoteV2ch_UID"}"#
+        defaults.set(Data(legacyJSON.utf8), forKey: SettingsStore.storageKey)
+
+        let store = SettingsStore(defaults: defaults)
+        let migrated = store.load()
+        #expect(migrated.settingsVersion == AppSettings.currentVersion)
+        #expect(migrated.outputGainPercent == 400)
+        #expect(migrated.autoSwitchDefaultInput == true)
+        #expect(migrated.selectedOutputDeviceUID == "MiRemoteV2ch_UID")
     }
 }
 

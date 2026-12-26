@@ -12,6 +12,7 @@ public final class AppModel: ObservableObject {
     @Published var activeButtons: Set<RemoteButton> = []
     @Published var availableOutputDevices: [AudioDeviceInfo] = []
     @Published var currentDefaultInputName: String = "未知"
+    @Published var currentDefaultInputUID: String?
     @Published var inputMonitoringGranted = false
     @Published var accessibilityGranted = false
     @Published var hidStatusText = "未启动"
@@ -96,6 +97,13 @@ public final class AppModel: ObservableObject {
         CoreAudioHelper.preferredVirtualDevice(in: availableOutputDevices) != nil
     }
 
+    var isDefaultInputMatchingVirtual: Bool {
+        guard let virtual = selectedOutputDevice, virtual.isVirtualLoopback else {
+            return true
+        }
+        return currentDefaultInputUID == virtual.uid
+    }
+
     public var menuBarSymbolName: String {
         if isVoiceStreaming {
             return "mic.fill"
@@ -136,6 +144,7 @@ public final class AppModel: ObservableObject {
         audioDecayTimer = nil
 
         releaseSoftwareVoiceKeyIfNeeded()
+        restoreFallbackDefaultInputIfNeeded()
         hidListener.stop()
         eventSuppressor.stop()
         keyRemapper.restoreAll()
@@ -157,7 +166,9 @@ public final class AppModel: ObservableObject {
     func refreshAudioDevices() {
         let devices = CoreAudioHelper.outputDevices()
         availableOutputDevices = devices
-        currentDefaultInputName = CoreAudioHelper.currentDefaultInputDevice()?.name ?? "未检测到"
+        let defaultInput = CoreAudioHelper.currentDefaultInputDevice()
+        currentDefaultInputName = defaultInput?.name ?? "未检测到"
+        currentDefaultInputUID = defaultInput?.uid
 
         if settings.selectedOutputDeviceUID.isEmpty,
            let preferred = CoreAudioHelper.preferredVirtualDevice(in: devices)
@@ -171,18 +182,34 @@ public final class AppModel: ObservableObject {
         settings.selectedOutputDeviceUID = uid
         settingsStore.save(settings)
         configureAudioOutput()
+        if bleState.isReady && settings.autoSwitchDefaultInput {
+            activateVirtualDefaultInputIfNeeded()
+        }
+    }
+
+    func setAutoSwitchDefaultInput(_ enabled: Bool) {
+        settings.autoSwitchDefaultInput = enabled
+        settingsStore.save(settings)
+        if enabled {
+            if bleState.isReady {
+                activateVirtualDefaultInputIfNeeded()
+            }
+        } else {
+            restoreFallbackDefaultInputIfNeeded()
+        }
     }
 
     func setVirtualAsSystemDefaultInput() {
         let target = selectedOutputDevice.flatMap { $0.hasInput ? $0 : nil }
             ?? CoreAudioHelper.preferredVirtualDevice(in: availableOutputDevices)
         guard let target else { return }
+        rememberNonVirtualDefaultInputIfNeeded()
         _ = CoreAudioHelper.setDefaultInputDevice(deviceID: target.id)
         refreshAudioDevices()
     }
 
     func updateGainPercent(_ value: Double) {
-        let clamped = min(500, max(0, value))
+        let clamped = min(AppSettings.maxGainPercent, max(0, value))
         settings.outputGainPercent = clamped
         settingsStore.save(settings)
     }
@@ -287,6 +314,41 @@ public final class AppModel: ObservableObject {
         audioEngine.configure(device: selectedOutputDevice)
     }
 
+    private func rememberNonVirtualDefaultInputIfNeeded() {
+        guard let current = CoreAudioHelper.currentDefaultInputDevice(),
+              !current.isVirtualLoopback
+        else { return }
+        if settings.fallbackInputDeviceUID != current.uid {
+            settings.fallbackInputDeviceUID = current.uid
+            settingsStore.save(settings)
+        }
+    }
+
+    private func activateVirtualDefaultInputIfNeeded() {
+        guard settings.autoSwitchDefaultInput,
+              let target = selectedOutputDevice,
+              target.isVirtualLoopback,
+              target.hasInput
+        else { return }
+        rememberNonVirtualDefaultInputIfNeeded()
+        if CoreAudioHelper.currentDefaultInputDevice()?.uid != target.uid {
+            _ = CoreAudioHelper.setDefaultInputDevice(deviceID: target.id)
+        }
+        refreshAudioDevices()
+    }
+
+    private func restoreFallbackDefaultInputIfNeeded() {
+        guard let current = CoreAudioHelper.currentDefaultInputDevice(),
+              current.isVirtualLoopback
+        else { return }
+        guard let fallback = CoreAudioHelper.preferredFallbackInputDevice(
+            excludingUID: current.uid,
+            preferredUID: settings.fallbackInputDeviceUID
+        ) else { return }
+        _ = CoreAudioHelper.setDefaultInputDevice(deviceID: fallback.id)
+        refreshAudioDevices()
+    }
+
     private func applyKeyMappings() {
         _ = keyRemapper.apply(
             customMappingEnabled: settings.customMappingEnabled,
@@ -323,7 +385,9 @@ public final class AppModel: ObservableObject {
         monitorTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshPermissions()
-                self?.currentDefaultInputName = CoreAudioHelper.currentDefaultInputDevice()?.name ?? "未检测到"
+                let defaultInput = CoreAudioHelper.currentDefaultInputDevice()
+                self?.currentDefaultInputName = defaultInput?.name ?? "未检测到"
+                self?.currentDefaultInputUID = defaultInput?.uid
             }
         }
     }
@@ -381,9 +445,13 @@ public final class AppModel: ObservableObject {
 extension AppModel: XiaomiBLEManagerDelegate {
     nonisolated func bleManager(_ manager: XiaomiBLEManager, didChangeState state: BLEConnectionState) {
         Task { @MainActor in
+            let wasReady = self.bleState.isReady
             self.bleState = state
             if state.isReady {
                 self.applyKeyMappings()
+                self.activateVirtualDefaultInputIfNeeded()
+            } else if wasReady {
+                self.restoreFallbackDefaultInputIfNeeded()
             }
         }
     }

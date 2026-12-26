@@ -21,6 +21,22 @@ enum CoreAudioHelper {
         allDevices().filter(\.hasOutput)
     }
 
+    static func inputDevices() -> [AudioDeviceInfo] {
+        allDevices().filter(\.hasInput)
+    }
+
+    static func device(withUID uid: String) -> AudioDeviceInfo? {
+        allDevices().first { $0.uid == uid }
+    }
+
+    static func preferredFallbackInputDevice(excludingUID: String, preferredUID: String?) -> AudioDeviceInfo? {
+        let candidates = inputDevices().filter { $0.uid != excludingUID && !$0.isVirtualLoopback }
+        if let preferredUID, let matched = candidates.first(where: { $0.uid == preferredUID }) {
+            return matched
+        }
+        return candidates.first
+    }
+
     static func preferredVirtualDevice(in devices: [AudioDeviceInfo]) -> AudioDeviceInfo? {
         for uid in preferredVirtualUIDs {
             if let match = devices.first(where: { $0.uid == uid }) {
@@ -393,7 +409,7 @@ final class VirtualAudioEngine {
             return nil
         }
         buffer.frameLength = AVAudioFrameCount(samples.count)
-        let safeGain = Float(min(5.0, max(0.0, gainPercent / 100.0)))
+        let safeGain = Float(min(AppSettings.maxGainPercent / 100.0, max(0.0, gainPercent / 100.0)))
         for index in samples.indices {
             let scaled = (Float(samples[index]) / 32_768.0) * safeGain
             channel[index] = min(1.0, max(-1.0, scaled))

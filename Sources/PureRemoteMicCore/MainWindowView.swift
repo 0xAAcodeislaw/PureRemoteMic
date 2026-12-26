@@ -28,6 +28,9 @@ public struct MainWindowView: View {
             if needsPermissionBanner {
                 permissionBanner
             }
+            if needsDefaultInputBanner {
+                defaultInputBanner
+            }
             Divider()
 
             Group {
@@ -67,6 +70,10 @@ public struct MainWindowView: View {
 
     private var needsPermissionBanner: Bool {
         model.settings.customMappingEnabled && (!model.inputMonitoringGranted || !model.accessibilityGranted)
+    }
+
+    private var needsDefaultInputBanner: Bool {
+        model.bleState.isReady && model.hasVirtualMicrophoneInstalled && !model.isDefaultInputMatchingVirtual
     }
 
     // MARK: - 顶部状态栏
@@ -187,6 +194,24 @@ public struct MainWindowView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.10))
+    }
+
+    private var defaultInputBanner: some View {
+        let targetName = model.selectedOutputDevice?.name ?? "MiRemoteV 2ch"
+        return HStack(spacing: 12) {
+            Image(systemName: "mic.badge.plus")
+                .foregroundStyle(Color.accentColor)
+            Text("当前系统默认输入是「\(model.currentDefaultInputName)」，语音输入法可能收不到遥控器声音。")
+                .font(.system(size: 12, weight: .medium))
+            Spacer()
+            Button("切到 \(targetName)") {
+                model.setVirtualAsSystemDefaultInput()
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.10))
     }
 
     // MARK: - 按键映射页
@@ -377,6 +402,14 @@ public struct MainWindowView: View {
                         model.refreshAudioDevices()
                     }
                 }
+
+                Toggle(
+                    "遥控器连接时自动切换系统默认输入（断开 / 退出时自动恢复）",
+                    isOn: Binding(
+                        get: { model.settings.autoSwitchDefaultInput },
+                        set: { model.setAutoSwitchDefaultInput($0) }
+                    )
+                )
             }
 
             Section("音量增益与测试") {
@@ -387,13 +420,17 @@ public struct MainWindowView: View {
                             get: { model.settings.outputGainPercent },
                             set: { model.updateGainPercent($0) }
                         ),
-                        in: 0...500,
-                        step: 5
+                        in: 0...AppSettings.maxGainPercent,
+                        step: 10
                     )
                     Text("\(Int(model.settings.outputGainPercent))%")
                         .monospacedDigit()
                         .frame(width: 48, alignment: .trailing)
                 }
+
+                Text("提示：小米遥控器原始音量偏小，推荐设置在 300% – 400%（默认 400%，约 +12 dB）。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
                 HStack(spacing: 12) {
                     Text("实时输入电平")
