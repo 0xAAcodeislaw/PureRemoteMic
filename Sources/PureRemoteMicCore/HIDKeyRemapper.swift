@@ -116,6 +116,9 @@ final class HIDKeyRemapper {
         let services = serviceProvider()
         guard !services.isEmpty else { return false }
 
+        let voiceDest: UInt64 = useHardwareFn ? HIDKeyRemappingPolicy.fnDestination : 0
+        let voiceOnlyTable = [HIDUsageMapping(source: HIDKeyRemappingPolicy.voiceSource, destination: voiceDest)]
+
         var anyApplied = false
         for service in services {
             let current = service.readMappings()
@@ -128,7 +131,15 @@ final class HIDKeyRemapper {
                 customMappingEnabled: customMappingEnabled,
                 useHardwareFn: useHardwareFn
             )
-            if service.setMappings(desired) {
+            // 对齐上游 2026-12-04 & 2026-12-25 修复：
+            // 1. 必须先写入只含语音键的单条表，再写合并表（合并失败时保留单条语音表），防止整表丢弃导致语音键失效；
+            // 2. 不做回读一致短路：每次调用都强制写入，确保内核内存投递表真正重建。
+            let voiceWriteOK = service.setMappings(voiceOnlyTable)
+            let mergedWriteOK = service.setMappings(desired)
+            if !mergedWriteOK && voiceWriteOK {
+                _ = service.setMappings(voiceOnlyTable)
+            }
+            if mergedWriteOK || voiceWriteOK {
                 anyApplied = true
             }
         }

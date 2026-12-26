@@ -286,7 +286,8 @@ final class HIDRemoteListener {
     var onActionTriggered: ((RemoteButton, ButtonTrigger, ButtonAction) -> Void)?
     var onStatusChanged: ((String) -> Void)?
     var onNativeEventPrearm: ((Set<RemoteNativeEvent>) -> Void)?
-    var onDeviceMatched: (() -> Void)?
+    /// 在调用 IOHIDDeviceOpen 之前同步触发，确保内核 UserKeyMapping 先于设备接管写入（上游 2026-12-04）。
+    var onBeforeDeviceOpen: (() -> Void)?
 
     private var configProvider: () -> (enabled: Bool, configs: [RemoteButton: ButtonConfig])
 
@@ -295,6 +296,7 @@ final class HIDRemoteListener {
     private var manager: IOHIDManager?
     private var deviceContexts: [UInt: HIDDeviceContext] = [:]
     private var isRunning = false
+    private var hasLoggedFirstReport = false
 
     // 以下状态仅在 main 队列访问
     private var dedupCache = HIDReportDeduplicationCache()
@@ -375,6 +377,7 @@ final class HIDRemoteListener {
 
         IOHIDManagerScheduleWithRunLoop(mgr, loop, CFRunLoopMode.commonModes.rawValue)
         let openResult = IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+        RuntimeLogger.log("HID manager_open result=\(openResult)")
 
         DispatchQueue.main.async { [weak self] in
             if openResult == kIOReturnSuccess {
@@ -395,6 +398,9 @@ final class HIDRemoteListener {
         let ptrKey = UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque())
         guard deviceContexts[ptrKey] == nil else { return }
 
+        // 对齐上游 2026-12-04：在 IOHIDDeviceOpen 之前先写入原生按键映射。
+        onBeforeDeviceOpen?()
+
         // macOS 27 在写入 UserKeyMapping 后可能停止投递 manager 回调，
         // 必须先打开设备（优先独占，失败则回退监听），才能稳定收到设备级报告回调。
         let seizeResult = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
@@ -402,6 +408,7 @@ final class HIDRemoteListener {
         let openResult: IOReturn = isSeized
             ? seizeResult
             : IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        RuntimeLogger.log("HID device_open seize=\(seizeResult) final=\(openResult) seized=\(isSeized)")
 
         let ctx = HIDDeviceContext(listener: self, device: device)
         deviceContexts[ptrKey] = ctx
@@ -427,7 +434,6 @@ final class HIDRemoteListener {
 
         DispatchQueue.main.async { [weak self] in
             self?.onStatusChanged?(statusText)
-            self?.onDeviceMatched?()
         }
     }
 
@@ -486,6 +492,11 @@ final class HIDRemoteListener {
         }
         // 在报告线程提前登记需要抑制的原生事件（尤其是 TV 键），避免竞态漏键
         let pressedButtons = Set(usages.compactMap { RemoteButton.usageMap[$0] })
+        // 报告到达仅在首次时记录，验证 macOS 27 设备/管理器回调确实有投递
+        if !hasLoggedFirstReport {
+            hasLoggedFirstReport = true
+            RuntimeLogger.log("HID first_report reportID=\(reportID) bytes=\(data.count) buttons=\(pressedButtons.count)")
+        }
         let nativeEvents = pressedButtons.reduce(into: Set<RemoteNativeEvent>()) { result, button in
             result.formUnion(button.nativeEvents)
         }

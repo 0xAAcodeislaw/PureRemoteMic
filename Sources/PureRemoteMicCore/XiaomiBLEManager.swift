@@ -89,6 +89,8 @@ final class XiaomiBLEManager: NSObject {
 
     private var initTimeoutWorkItem: DispatchWorkItem?
     private var reconnectWorkItem: DispatchWorkItem?
+    private var audioWatchdogWorkItem: DispatchWorkItem?
+    private var decodedFrameCount = 0
     private var batteryPollTimer: Timer?
     private var reconnectAttempt = 0
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -281,6 +283,8 @@ final class XiaomiBLEManager: NSObject {
         initTimeoutWorkItem = nil
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
+        audioWatchdogWorkItem?.cancel()
+        audioWatchdogWorkItem = nil
         batteryPollTimer?.invalidate()
         batteryPollTimer = nil
     }
@@ -379,6 +383,7 @@ final class XiaomiBLEManager: NSObject {
                 targetUUID = peripheral.identifier
                 delegate?.bleManager(self, didRememberPeripheralUUID: peripheral.identifier)
                 let displayName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                RuntimeLogger.log("BLE ready version=\(parsed.version) frame=\(parsed.frameSize) model=\(remoteModel ?? "unknown")")
                 state = .ready(
                     deviceName: (displayName?.isEmpty == false ? displayName! : "小米蓝牙语音遥控器"),
                     model: remoteModel
@@ -407,10 +412,10 @@ final class XiaomiBLEManager: NSObject {
                 )
             }
             sessionID = bytes.count >= 4 ? bytes[3] : 0
-            startStreaming()
+            startStreaming(forceReset: true, reason: "control_0x04")
 
         case 0x00:
-            stopStreaming()
+            stopStreaming(reason: "control_0x00")
 
         case 0x0A:
             guard bytes.count >= 7 else { return }
@@ -431,8 +436,9 @@ final class XiaomiBLEManager: NSObject {
             if let lastStopDate, Date().timeIntervalSince(lastStopDate) < 0.3 {
                 return
             }
-            startStreaming()
+            startStreaming(forceReset: false, reason: "implicit_audio")
         }
+        resetAudioWatchdog()
 
         let frames = accumulator.append(data, frameSize: capabilities.frameSize)
         for frame in frames {
@@ -443,25 +449,47 @@ final class XiaomiBLEManager: NSObject {
             let decoded = decoder.decode(frame)
             let smoothed = PCMPostprocessor.smooth(decoded)
             let level = PCMPostprocessor.normalizedRMSLevel(smoothed)
+            decodedFrameCount += 1
             delegate?.bleManager(self, didDecodeSamples: smoothed, rmsLevel: level)
         }
     }
 
-    private func startStreaming() {
-        guard !isStreaming else { return }
+    private func resetAudioWatchdog() {
+        audioWatchdogWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.isStreaming else { return }
+            self.stopStreaming(reason: "silence_watchdog")
+        }
+        audioWatchdogWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
+    }
+
+    private func startStreaming(forceReset: Bool = false, reason: String = "unknown") {
+        let alreadyStreaming = isStreaming
+        if alreadyStreaming && !forceReset { return }
         isStreaming = true
         accumulator.reset()
         pendingSync = nil
         decoder.reset()
-        delegate?.bleManagerDidStartVoice(self)
+        decodedFrameCount = 0
+        resetAudioWatchdog()
+        RuntimeLogger.log("VOICE start reason=\(reason) reset=\(alreadyStreaming) session=\(sessionID)")
+        if !alreadyStreaming {
+            delegate?.bleManagerDidStartVoice(self)
+        }
     }
 
-    private func stopStreaming() {
+    private func stopStreaming(reason: String = "cleanup") {
+        audioWatchdogWorkItem?.cancel()
+        audioWatchdogWorkItem = nil
         guard isStreaming else { return }
         isStreaming = false
         lastStopDate = Date()
+        let count = decodedFrameCount
+        decodedFrameCount = 0
         accumulator.reset()
         pendingSync = nil
+        RuntimeLogger.log("VOICE stop reason=\(reason) frames=\(count) session=\(sessionID)")
         delegate?.bleManagerDidStopVoice(self)
     }
 }

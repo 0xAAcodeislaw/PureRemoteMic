@@ -59,13 +59,21 @@ public final class AppModel: ObservableObject {
         listener.onNativeEventPrearm = { [weak self] events in
             self?.eventSuppressor.arm(events)
         }
-        listener.onDeviceMatched = { [weak self] in
-            Task { @MainActor in
-                self?.applyKeyMappings()
-            }
+        listener.onBeforeDeviceOpen = { [weak self] in
+            // 在 HID 报告线程打开设备前同步写入映射，避开语音按住期间重写。
+            guard let self else { return }
+            self.keyRemapper.apply(
+                customMappingEnabled: self.mappingEnabledForWorker,
+                useHardwareFn: self.hardwareFnForWorker
+            )
         }
         return listener
     }()
+
+    private let workerStateLock = NSLock()
+    private var mappingEnabledForWorker = false
+    private var hardwareFnForWorker = true
+    private var isHIDListenerRunning = false
 
     private var softwareVoiceKeyHeld = false
     private var monitorTimer: Timer?
@@ -139,10 +147,12 @@ public final class AppModel: ObservableObject {
 
         applyAppearance()
         audioEngine.onRunningStateChanged = { [weak self] ready in
+            RuntimeLogger.log("AUDIO engine_ready=\(ready)")
             self?.isAudioEngineReady = ready
         }
         refreshAudioDevices()
         refreshPermissions()
+        RuntimeLogger.log("APP start version=\(Self.appVersion) input=\(inputMonitoringGranted) ax=\(accessibilityGranted) defaultInput=\(currentDefaultInputName)")
         configureAudioOutput()
         bleManager.start()
         reapplyHIDPipeline()
@@ -157,6 +167,7 @@ public final class AppModel: ObservableObject {
 
         releaseSoftwareVoiceKeyIfNeeded()
         restoreFallbackDefaultInputIfNeeded()
+        isHIDListenerRunning = false
         hidListener.stop()
         eventSuppressor.stop()
         keyRemapper.restoreAll()
@@ -287,8 +298,18 @@ public final class AppModel: ObservableObject {
         if oldAx != newAx { accessibilityGranted = newAx }
 
         if hasStarted && (oldInput != newInput || oldAx != newAx) {
+            RuntimeLogger.log("PERMISSIONS changed input=\(newInput) ax=\(newAx)")
             reapplyHIDPipeline()
         }
+    }
+
+    func relaunchApp() {
+        let bundleURL = Bundle.main.bundleURL
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundleURL.path]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 
     func openInputMonitoringSettings() {
@@ -377,13 +398,29 @@ public final class AppModel: ObservableObject {
         refreshAudioDevices()
     }
 
+    private func syncWorkerMappingSnapshot() {
+        let enabled = canRunCustomMapping
+        let hwFn = shouldUseHardwareFn
+        workerStateLock.lock()
+        mappingEnabledForWorker = enabled
+        hardwareFnForWorker = hwFn
+        workerStateLock.unlock()
+    }
+
     private func applyKeyMappings() {
+        syncWorkerMappingSnapshot()
+        // 对齐上游 2026-12-25：语音键按住期间绝不重写整张 UserKeyMapping 表，避免打断当前收音。
+        guard !isVoiceStreaming else {
+            RuntimeLogger.log("KEYMAP apply skipped reason=voice_streaming")
+            return
+        }
         // 未齐备「输入监控」+「辅助功能」权限时绝不在内核中和普通键，
         // 避免遥控器按键既无法被拦截重映射又失去了原生功能。
-        _ = keyRemapper.apply(
+        let ok = keyRemapper.apply(
             customMappingEnabled: canRunCustomMapping,
             useHardwareFn: shouldUseHardwareFn
         )
+        RuntimeLogger.log("KEYMAP apply customMapping=\(canRunCustomMapping) hardwareFn=\(shouldUseHardwareFn) ok=\(ok)")
     }
 
     private func reapplyHIDPipeline() {
@@ -391,10 +428,17 @@ public final class AppModel: ObservableObject {
         eventSuppressor.setEnabled(canRunCustomMapping)
         if canRunCustomMapping {
             _ = eventSuppressor.start()
-            hidListener.start()
+            // 对齐上游 2026-11-15：避免启动与 BLE ready 重复重启 HID 监听器导致 macOS 27 设备回调静默。
+            if !isHIDListenerRunning {
+                isHIDListenerRunning = true
+                hidListener.start()
+            }
         } else {
             eventSuppressor.stop()
-            hidListener.stop()
+            if isHIDListenerRunning {
+                isHIDListenerRunning = false
+                hidListener.stop()
+            }
             if !settings.customMappingEnabled {
                 hidStatusText = "自定义映射已关闭（系统原生）"
             } else if !inputMonitoringGranted {

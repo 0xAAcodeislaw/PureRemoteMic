@@ -1,3 +1,4 @@
+import AppKit
 import AudioGuard
 import AudioToolbox
 import AVFoundation
@@ -238,12 +239,15 @@ enum CoreAudioHelper {
 }
 
 enum VirtualAudioReconfigurePolicy {
-    /// 仅在引擎已停止或绑定输出设备偏离目标时才需要重建，避免 macOS 异步补发的良性通知引发死循环。
+    /// 仅在引擎已停止、绑定输出设备偏离目标、或默认输出路由变更/唤醒后失效时才重建，
+    /// 避免 macOS 异步补发的良性通知引发死循环。
     static func shouldReconfigure(
         isEngineRunning: Bool,
         boundDeviceID: AudioDeviceID?,
-        targetDeviceID: AudioDeviceID
+        targetDeviceID: AudioDeviceID,
+        routeInvalidated: Bool = false
     ) -> Bool {
+        if routeInvalidated { return true }
         guard isEngineRunning else { return true }
         guard let boundDeviceID else { return true }
         return boundDeviceID != targetDeviceID
@@ -265,11 +269,78 @@ final class VirtualAudioEngine {
     private var player: AVAudioPlayerNode?
     private var selectedDevice: AudioDeviceInfo?
     private var configObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var defaultOutputListener: AudioObjectPropertyListenerBlock?
     private var pendingReconfigureWorkItem: DispatchWorkItem?
+    private var routeInvalidated = false
     private var isReady = false
 
+    init() {
+        registerRouteAndWakeObservers()
+    }
+
     deinit {
+        unregisterRouteAndWakeObservers()
         stop()
+    }
+
+    private func registerRouteAndWakeObservers() {
+        // 对齐上游 2026-12-24（#1454）：系统默认输出切换（如蓝牙耳机/音箱重连）后，
+        // 旧 AVAudioEngine 可能静默把音频播到默认输出而不是虚拟麦，因此必须重建。
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.engineQueue.async { [weak self] in
+                guard let self, let device = self.selectedDevice else { return }
+                self.routeInvalidated = true
+                RuntimeLogger.log("AUDIO route_invalidated reason=default_output_changed")
+                self.scheduleReconfigureOnQueue(device: device)
+            }
+        }
+        defaultOutputListener = listener
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            engineQueue,
+            listener
+        )
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.engineQueue.async { [weak self] in
+                guard let self, let device = self.selectedDevice else { return }
+                self.routeInvalidated = true
+                RuntimeLogger.log("AUDIO route_invalidated reason=system_wake")
+                self.scheduleReconfigureOnQueue(device: device)
+            }
+        }
+    }
+
+    private func unregisterRouteAndWakeObservers() {
+        if let listener = defaultOutputListener {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                engineQueue,
+                listener
+            )
+            defaultOutputListener = nil
+        }
+        if let observer = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            wakeObserver = nil
+        }
     }
 
     func configure(device: AudioDeviceInfo?) {
@@ -405,7 +476,8 @@ final class VirtualAudioEngine {
                 guard VirtualAudioReconfigurePolicy.shouldReconfigure(
                     isEngineRunning: currentEngine.isRunning,
                     boundDeviceID: boundID,
-                    targetDeviceID: targetDevice.id
+                    targetDeviceID: targetDevice.id,
+                    routeInvalidated: self.routeInvalidated
                 ) else {
                     return
                 }
@@ -415,6 +487,7 @@ final class VirtualAudioEngine {
 
         engine = newEngine
         player = newPlayer
+        routeInvalidated = false
         isReady = true
         notifyRunningState(true)
     }

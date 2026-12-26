@@ -237,6 +237,45 @@ struct PureRemoteMicTests {
             boundDeviceID: nil,
             targetDeviceID: 66
         ))
+        #expect(VirtualAudioReconfigurePolicy.shouldReconfigure(
+            isEngineRunning: true,
+            boundDeviceID: 66,
+            targetDeviceID: 66,
+            routeInvalidated: true
+        ))
+    }
+
+    @Test("HID 映射遵循两步写入顺序（先语音单条表，再合并表）")
+    func hidKeyRemapperTwoStepWriteOrder() {
+        var writes: [[HIDUsageMapping]] = []
+        let service = HIDMappingService(
+            registryID: 1001,
+            readMappings: { [] },
+            setMappings: { table in
+                writes.append(table)
+                return true
+            }
+        )
+        let suiteName = "com.pureremotemic.tests.remap.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let remapper = HIDKeyRemapper(
+            serviceProvider: { [service] },
+            defaults: defaults,
+            bootSession: "test-boot"
+        )
+        let applied = remapper.apply(customMappingEnabled: true, useHardwareFn: true)
+        #expect(applied)
+        #expect(writes.count == 2)
+        // 第一步必须是只含语音键的单条表
+        #expect(writes[0] == [HIDUsageMapping(
+            source: HIDKeyRemappingPolicy.voiceSource,
+            destination: HIDKeyRemappingPolicy.fnDestination
+        )])
+        // 第二步合并表不含 TV 标点键 0x35
+        #expect(writes[1].count > 1)
+        #expect(!writes[1].contains { $0.source == 0x0000_0007_0000_0035 })
     }
 
     @Test("发送与换行快捷动作序列化与展示名")

@@ -228,6 +228,13 @@ public struct MainWindowView: View {
                 .controlSize(.small)
             }
             Spacer()
+            Text("授权后若仍未生效请重启")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Button("重启应用") {
+                model.relaunchApp()
+            }
+            .controlSize(.small)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
@@ -425,6 +432,15 @@ public struct MainWindowView: View {
                 .labelsHidden()
                 .controlSize(.small)
                 .frame(width: 96)
+            }
+
+            if model.settings.voiceKeyMode == .function &&
+                (UserDefaults(suiteName: "com.apple.HIToolbox")?.integer(forKey: "AppleFnUsageType") == 1)
+            {
+                Text("提示：系统「地球键」设为切换输入法，短按可能切走豆包输入法；建议在键盘设置改为「不执行任何操作」或改用左/右 Option。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
