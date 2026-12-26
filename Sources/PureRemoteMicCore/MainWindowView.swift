@@ -1,0 +1,621 @@
+import SwiftUI
+
+final class MainWindowUIState: ObservableObject {
+    @Published var selectedTab: MainWindowView.MainTab = .mapping
+    @Published var selectedButton: RemoteButton?
+    @Published var recorderTarget: (button: RemoteButton, trigger: ButtonTrigger)?
+    @Published var recorder = ShortcutRecorderController()
+}
+
+public struct MainWindowView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var uiState: MainWindowUIState
+
+    enum MainTab: String, CaseIterable, Identifiable {
+        case mapping = "按键映射"
+        case audio = "音频与通用"
+        var id: String { rawValue }
+    }
+
+    public init(model: AppModel) {
+        self.model = model
+        self.uiState = MainWindowUIState()
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            if needsPermissionBanner {
+                permissionBanner
+            }
+            Divider()
+
+            Group {
+                switch uiState.selectedTab {
+                case .mapping:
+                    mappingPage
+                case .audio:
+                    audioSettingsPage
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 900, height: 640)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: Binding(
+            get: { uiState.recorderTarget != nil },
+            set: { if !$0 { uiState.recorderTarget = nil } }
+        )) {
+            if let target = uiState.recorderTarget {
+                ShortcutRecorderView(
+                    controller: uiState.recorder,
+                    onRecorded: { shortcut in
+                        model.updateButtonAction(
+                            button: target.button,
+                            trigger: target.trigger,
+                            action: .customShortcut(shortcut)
+                        )
+                        uiState.recorderTarget = nil
+                    },
+                    onCancel: {
+                        uiState.recorderTarget = nil
+                    }
+                )
+            }
+        }
+    }
+
+    private var needsPermissionBanner: Bool {
+        model.settings.customMappingEnabled && (!model.inputMonitoringGranted || !model.accessibilityGranted)
+    }
+
+    // MARK: - 顶部状态栏
+
+    private var headerBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("PureRemoteMic")
+                        .font(.system(size: 18, weight: .bold))
+                    Text("轻量开源版")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }
+                Text(model.hidStatusText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Picker("", selection: $uiState.selectedTab) {
+                ForEach(MainTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 210)
+
+            Spacer()
+
+            deviceStatusCard
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    private var deviceStatusCard: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(model.bleState.isReady ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(model.connectedDeviceName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    Text(model.bleState.displayText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(model.bleState.isReady ? .green : .secondary)
+
+                    if let level = model.batteryLevel, model.bleState.isReady {
+                        HStack(spacing: 3) {
+                            Image(systemName: batterySymbol(for: level))
+                                .foregroundStyle(level <= 20 ? .red : .secondary)
+                            Text("\(level)%")
+                                .monospacedDigit()
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            // 语音实时电平条
+            if model.isVoiceStreaming {
+                AudioLevelBar(level: model.audioLevel)
+                    .frame(width: 44, height: 10)
+            }
+
+            Button {
+                model.reconnectBluetooth()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .help("重新连接遥控器蓝牙")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(model.isVoiceStreaming ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: 1)
+                )
+        )
+    }
+
+    private var permissionBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock.shield")
+                .foregroundStyle(.orange)
+            Text("按键映射需要以下权限：")
+                .font(.system(size: 12, weight: .medium))
+
+            if !model.inputMonitoringGranted {
+                Button("授予输入监控") {
+                    model.openInputMonitoringSettings()
+                }
+                .controlSize(.small)
+            }
+            if !model.accessibilityGranted {
+                Button("授予辅助功能") {
+                    model.openAccessibilitySettings()
+                }
+                .controlSize(.small)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    // MARK: - 按键映射页
+
+    private var mappingPage: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Toggle("自定义按键映射", isOn: Binding(
+                    get: { model.settings.customMappingEnabled },
+                    set: { model.setCustomMappingEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .font(.system(size: 13, weight: .medium))
+
+                Text("单击点击卡片可修改动作；语音键独立设置触发修饰键。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 8)
+
+                Spacer()
+
+                Button("恢复默认") {
+                    model.resetMappingsToDefaults()
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+
+            ScrollView {
+                HStack(alignment: .center, spacing: 18) {
+                    // 左列 6 键
+                    VStack(spacing: 8) {
+                        ForEach(RemoteButton.leftColumn) { button in
+                            ButtonMappingCard(
+                                button: button,
+                                config: model.settings.config(for: button),
+                                isSelected: uiState.selectedButton == button,
+                                isPressed: model.activeButtons.contains(button),
+                                isEnabled: model.settings.customMappingEnabled,
+                                onSelect: { uiState.selectedButton = button },
+                                onActionChange: { trigger, action in
+                                    model.updateButtonAction(button: button, trigger: trigger, action: action)
+                                },
+                                onRepeatChange: { repeatOnHold in
+                                    model.updateButtonRepeat(button: button, repeatOnHold: repeatOnHold)
+                                },
+                                onRecordShortcut: { trigger in
+                                    uiState.recorderTarget = (button, trigger)
+                                }
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    // 中央遥控器示意图
+                    VStack(spacing: 10) {
+                        RemoteVisualView(
+                            activeButtons: model.activeButtons,
+                            isVoiceStreaming: model.isVoiceStreaming,
+                            selectedButton: uiState.selectedButton,
+                            onSelectButton: { uiState.selectedButton = $0 }
+                        )
+                        Text(model.isVoiceStreaming ? "正在接收语音…" : "按下实体键可实时高亮")
+                            .font(.system(size: 11))
+                            .foregroundStyle(model.isVoiceStreaming ? Color.accentColor : .secondary)
+                    }
+
+                    // 右列：语音键 + 6 个普通键
+                    VStack(spacing: 8) {
+                        voiceKeyCard
+                        ForEach(RemoteButton.rightColumn) { button in
+                            ButtonMappingCard(
+                                button: button,
+                                config: model.settings.config(for: button),
+                                isSelected: uiState.selectedButton == button,
+                                isPressed: model.activeButtons.contains(button),
+                                isEnabled: model.settings.customMappingEnabled,
+                                onSelect: { uiState.selectedButton = button },
+                                onActionChange: { trigger, action in
+                                    model.updateButtonAction(button: button, trigger: trigger, action: action)
+                                },
+                                onRepeatChange: { repeatOnHold in
+                                    model.updateButtonRepeat(button: button, repeatOnHold: repeatOnHold)
+                                },
+                                onRecordShortcut: { trigger in
+                                    uiState.recorderTarget = (button, trigger)
+                                }
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+            }
+        }
+    }
+
+    private var voiceKeyCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("语音键", systemImage: "mic.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(model.isVoiceStreaming ? Color.accentColor : .primary)
+                Spacer()
+                Text("语音触发")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+            }
+
+            HStack(spacing: 8) {
+                Picker("触发键", selection: Binding(
+                    get: { model.settings.voiceKeyMode },
+                    set: { model.setVoiceKeyMode($0) }
+                )) {
+                    ForEach(VoiceKeyMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+
+                Picker("方式", selection: Binding(
+                    get: { model.settings.voiceTriggerStyle },
+                    set: { model.setVoiceTriggerStyle($0) }
+                )) {
+                    ForEach(VoiceTriggerStyle.allCases) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 96)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(model.isVoiceStreaming ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.045))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(model.isVoiceStreaming ? Color.accentColor : Color.primary.opacity(0.09), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - 音频与通用页
+
+    private var audioSettingsPage: some View {
+        Form {
+            Section("虚拟麦克风输出") {
+                Picker("目标输出设备", selection: Binding(
+                    get: { model.selectedOutputDevice?.uid ?? "" },
+                    set: { model.selectOutputDevice(uid: $0) }
+                )) {
+                    ForEach(model.availableOutputDevices) { device in
+                        Text(device.isVirtualLoopback ? "\(device.name)（推荐）" : device.name)
+                            .tag(device.uid)
+                    }
+                }
+
+                if !model.hasVirtualMicrophoneInstalled {
+                    Label(
+                        "未检测到虚拟音频设备（MiRemoteV 2ch 或 BlackHole 2ch）。语音转文字前请先安装 BlackHole 2ch 或保留原有驱动。",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("系统当前默认输入")
+                        Text(model.currentDefaultInputName)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("将虚拟麦设为系统默认输入") {
+                        model.setVirtualAsSystemDefaultInput()
+                    }
+                    .disabled(!model.hasVirtualMicrophoneInstalled)
+                    Button("刷新设备") {
+                        model.refreshAudioDevices()
+                    }
+                }
+            }
+
+            Section("音量增益与测试") {
+                HStack(spacing: 12) {
+                    Text("麦克风增益")
+                    Slider(
+                        value: Binding(
+                            get: { model.settings.outputGainPercent },
+                            set: { model.updateGainPercent($0) }
+                        ),
+                        in: 0...500,
+                        step: 5
+                    )
+                    Text("\(Int(model.settings.outputGainPercent))%")
+                        .monospacedDigit()
+                        .frame(width: 48, alignment: .trailing)
+                }
+
+                HStack(spacing: 12) {
+                    Text("实时输入电平")
+                    AudioLevelBar(level: model.audioLevel)
+                        .frame(height: 12)
+                    Button("播放测试音") {
+                        model.playTestTone()
+                    }
+                }
+
+                if let status = model.testToneStatus {
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("蓝牙与通用") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("遥控器连接状态")
+                        Text(model.bleState.displayText + (model.connectedModelText.map { "（\($0)）" } ?? ""))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let level = model.batteryLevel, model.bleState.isReady {
+                        Text("电量 \(level)%")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("刷新电量") {
+                        model.refreshBattery()
+                    }
+                    .disabled(!model.bleState.isReady)
+                    Button("重新连接") {
+                        model.reconnectBluetooth()
+                    }
+                }
+
+                Toggle("开机自动启动", isOn: Binding(
+                    get: { model.launchAtLogin },
+                    set: { model.toggleLaunchAtLogin($0) }
+                ))
+            }
+
+            Section("系统权限") {
+                HStack {
+                    Label(
+                        "输入监控（读取遥控器按键）",
+                        systemImage: model.inputMonitoringGranted ? "checkmark.circle.fill" : "xmark.circle.fill"
+                    )
+                    .foregroundStyle(model.inputMonitoringGranted ? .green : .orange)
+                    Spacer()
+                    if !model.inputMonitoringGranted {
+                        Button("前往设置") {
+                            model.openInputMonitoringSettings()
+                        }
+                    }
+                }
+                HStack {
+                    Label(
+                        "辅助功能（注入按键与拦截 TV 键）",
+                        systemImage: model.accessibilityGranted ? "checkmark.circle.fill" : "xmark.circle.fill"
+                    )
+                    .foregroundStyle(model.accessibilityGranted ? .green : .orange)
+                    Spacer()
+                    if !model.accessibilityGranted {
+                        Button("前往设置") {
+                            model.openAccessibilitySettings()
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding(.bottom, 8)
+    }
+
+    private func batterySymbol(for level: Int) -> String {
+        switch level {
+        case 0...10: return "battery.0percent"
+        case 11...35: return "battery.25percent"
+        case 36...65: return "battery.50percent"
+        case 66...89: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+}
+
+// MARK: - 单个按键卡片
+
+private struct ButtonMappingCard: View {
+    let button: RemoteButton
+    let config: ButtonConfig
+    let isSelected: Bool
+    let isPressed: Bool
+    let isEnabled: Bool
+    let onSelect: () -> Void
+    let onActionChange: (ButtonTrigger, ButtonAction) -> Void
+    let onRepeatChange: (Bool) -> Void
+    let onRecordShortcut: (ButtonTrigger) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: button.systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isPressed ? Color.accentColor : .secondary)
+                    .frame(width: 14)
+                Text(button.displayName)
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if config.singleClick.isRepeatable && config.doubleClick == .none && config.longPress == .none {
+                    Button {
+                        onRepeatChange(!config.repeatOnHold)
+                    } label: {
+                        Text(config.repeatOnHold ? "按住连发" : "单次")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(config.repeatOnHold ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule().fill(config.repeatOnHold ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换按住时是否重复执行单击动作")
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(ButtonTrigger.allCases) { trigger in
+                    triggerMenu(for: trigger)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isPressed ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isPressed || isSelected ? Color.accentColor : Color.primary.opacity(0.08),
+                            lineWidth: isPressed || isSelected ? 1.5 : 1
+                        )
+                )
+        )
+        .opacity(isEnabled ? 1 : 0.55)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+    }
+
+    private func triggerMenu(for trigger: ButtonTrigger) -> some View {
+        let action = config.action(for: trigger)
+        return Menu {
+            Button("无动作") {
+                onActionChange(trigger, .none)
+            }
+            Divider()
+            ForEach(ButtonActionCategory.allCases) { category in
+                Menu(category.rawValue) {
+                    ForEach(category.actions, id: \.self) { candidate in
+                        Button(candidate.displayName) {
+                            onActionChange(trigger, candidate)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("录制自定义快捷键…") {
+                onRecordShortcut(trigger)
+            }
+        } label: {
+            VStack(spacing: 1) {
+                Text(trigger.displayName)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                Text(action.displayName)
+                    .font(.system(size: 11, weight: action == .none ? .regular : .semibold))
+                    .foregroundStyle(action == .none ? Color.secondary : Color.accentColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(!isEnabled)
+    }
+}
+
+// MARK: - 实时音频电平条
+
+private struct AudioLevelBar: View {
+    let level: Float
+
+    var body: some View {
+        GeometryReader { proxy in
+            let clamped = CGFloat(min(1.0, max(0.0, level)))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.10))
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [.green, .yellow, .red],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: max(4, proxy.size.width * clamped))
+                    .animation(.easeOut(duration: 0.08), value: clamped)
+            }
+        }
+    }
+}

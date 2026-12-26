@@ -1,0 +1,18 @@
+# SwiftPM & Xcode 构建产物
+.build/
+.swiftpm/
+build/
+*.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+DerivedData/
+
+# macOS 系统文件
+.DS_Store
+._*
+*.swp
+*.swo
+*~
+
+# 本地临时文件
+*.log

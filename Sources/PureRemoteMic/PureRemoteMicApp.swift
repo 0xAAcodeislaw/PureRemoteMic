@@ -1,0 +1,128 @@
+import AppKit
+import PureRemoteMicCore
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private var statusItem: NSStatusItem?
+    private var mainWindow: NSWindow?
+    private var refreshTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        setupStatusItem()
+        model.start()
+
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateStatusItem()
+            }
+        }
+        // 首次启动时显示主窗口，方便确认连接状态和按键映射
+        openMainWindow()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        refreshTimer?.invalidate()
+        model.shutdown()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.imagePosition = .imageLeading
+        updateStatusItem(for: item)
+
+        let menu = NSMenu()
+        let statusLine = NSMenuItem(title: "状态：正在初始化…", action: nil, keyEquivalent: "")
+        statusLine.tag = 100
+        menu.addItem(statusLine)
+
+        let micLine = NSMenuItem(title: "虚拟麦：未选择", action: nil, keyEquivalent: "")
+        micLine.tag = 101
+        menu.addItem(micLine)
+
+        menu.addItem(.separator())
+
+        let openItem = NSMenuItem(title: "打开设置窗口…", action: #selector(openMainWindow), keyEquivalent: ",")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let reconnectItem = NSMenuItem(title: "重新连接蓝牙", action: #selector(reconnectBluetooth), keyEquivalent: "r")
+        reconnectItem.target = self
+        menu.addItem(reconnectItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出 PureRemoteMic", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func updateStatusItem(for target: NSStatusItem? = nil) {
+        guard let item = target ?? statusItem else { return }
+        if let button = item.button {
+            let symbol = NSImage(systemSymbolName: model.menuBarSymbolName, accessibilityDescription: "PureRemoteMic")
+            symbol?.isTemplate = !model.isVoiceStreaming
+            button.image = symbol
+            button.contentTintColor = model.isVoiceStreaming ? .systemBlue : nil
+            button.title = model.menuBarBatteryTitle
+        }
+        if let menu = item.menu {
+            if let statusLine = menu.item(withTag: 100) {
+                statusLine.title = model.statusMenuSummary
+            }
+            if let micLine = menu.item(withTag: 101) {
+                micLine.title = model.virtualMicSummary
+            }
+        }
+    }
+
+    @objc private func openMainWindow() {
+        if let window = mainWindow {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let hosting = NSHostingView(rootView: MainWindowView(model: model))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "PureRemoteMic"
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow = window
+    }
+
+    @objc private func reconnectBluetooth() {
+        model.reconnectBluetooth()
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
+
+@main
+@MainActor
+enum PureRemoteMicEntry {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}
