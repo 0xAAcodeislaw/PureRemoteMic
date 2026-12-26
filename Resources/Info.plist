@@ -25,7 +25,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
-	<true/>
+	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>用于连接小米蓝牙语音遥控器 2 / 2 Pro，读取电量并接收麦克风语音数据。</string>
 	<key>NSHumanReadableCopyright</key>
