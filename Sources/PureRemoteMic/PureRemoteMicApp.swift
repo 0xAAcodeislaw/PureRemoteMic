@@ -56,6 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reconnectItem.target = self
         menu.addItem(reconnectItem)
 
+        let repoItem = NSMenuItem(
+            title: "开源仓库（v\(AppModel.appVersion) · \(AppModel.authorName)）",
+            action: #selector(openRepository),
+            keyEquivalent: ""
+        )
+        repoItem.target = self
+        menu.addItem(repoItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出 PureRemoteMic", action: #selector(quitApp), keyEquivalent: "q")
@@ -109,6 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func reconnectBluetooth() {
         model.reconnectBluetooth()
+    }
+
+    @objc private func openRepository() {
+        NSWorkspace.shared.open(AppModel.repositoryURL)
     }
 
     @objc private func quitApp() {

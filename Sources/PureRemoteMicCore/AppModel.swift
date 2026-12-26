@@ -5,6 +5,12 @@ import ServiceManagement
 
 @MainActor
 public final class AppModel: ObservableObject {
+    public static let authorName = "0xaa.codeislaw"
+    public static let repositoryURL = URL(string: "https://github.com/0xAAcodeislaw/PureRemoteMic")!
+    public static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    }
+
     @Published var bleState: BLEConnectionState = .stopped
     @Published public var batteryLevel: Int?
     @Published public var isVoiceStreaming = false

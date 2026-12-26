@@ -34,6 +34,8 @@ open build/PureRemoteMic.app
 
 ## 开源协议与致谢
 
-本项目以 `GPL-3.0-only` 协议永久免费开源，完整条款见 [LICENSE](LICENSE)。
+- **作者**：`0xaa.codeislaw`
+- **协议**：`GPL-3.0-only`（永久免费开源），完整条款见 [LICENSE](LICENSE)。
+- **仓库**：https://github.com/0xAAcodeislaw/PureRemoteMic
 
 ATVV 协议常量与 RC001/RC003 HID 键码参考开源社区项目 `HD838A/remote-mic-app` 与 `xxb26553663-star/remote-bridge-hub`。

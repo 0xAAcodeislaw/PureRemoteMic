@@ -84,7 +84,7 @@ public struct MainWindowView: View {
                 HStack(spacing: 8) {
                     Text("PureRemoteMic")
                         .font(.system(size: 18, weight: .bold))
-                    Text("轻量开源版")
+                    Text("v\(AppModel.appVersion)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
@@ -337,8 +337,22 @@ public struct MainWindowView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+                .padding(.bottom, 10)
             }
+
+            HStack(spacing: 6) {
+                Text("PureRemoteMic v\(AppModel.appVersion)")
+                Text("·")
+                Text("作者 \(AppModel.authorName)")
+                Text("·")
+                Link("github.com/0xAAcodeislaw/PureRemoteMic", destination: AppModel.repositoryURL)
+                Spacer()
+                Text("GPL-3.0 · 永久免费开源")
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
         }
     }
 
@@ -545,6 +559,18 @@ public struct MainWindowView: View {
                         }
                     }
                 }
+            }
+
+            Section("关于") {
+                LabeledContent("版本", value: "v\(AppModel.appVersion)")
+                LabeledContent("作者", value: AppModel.authorName)
+                LabeledContent("开源仓库") {
+                    Link(
+                        "github.com/0xAAcodeislaw/PureRemoteMic",
+                        destination: AppModel.repositoryURL
+                    )
+                }
+                LabeledContent("许可协议", value: "GPL-3.0 · 永久免费开源")
             }
         }
         .formStyle(.grouped)
