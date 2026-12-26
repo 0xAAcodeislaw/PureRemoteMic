@@ -108,7 +108,10 @@ cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/PureRemoteMic"
 chmod 755 "$APP_DIR/Contents/MacOS/PureRemoteMic"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 
-codesign --force --deep --sign - --identifier com.pureremotemic.app "$APP_DIR"
+codesign --force --deep --timestamp=none --sign - \
+    --identifier com.pureremotemic.app \
+    --requirements '=designated => identifier "com.pureremotemic.app"' \
+    "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> 打包完成：$APP_DIR"

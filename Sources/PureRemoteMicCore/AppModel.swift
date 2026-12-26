@@ -334,6 +334,10 @@ public final class AppModel: ObservableObject {
         settings.voiceKeyMode == .function && settings.voiceTriggerStyle == .holdToTalk
     }
 
+    private var canRunCustomMapping: Bool {
+        settings.customMappingEnabled && inputMonitoringGranted && accessibilityGranted
+    }
+
     private func configureAudioOutput() {
         audioEngine.configure(device: selectedOutputDevice)
     }
@@ -374,29 +378,30 @@ public final class AppModel: ObservableObject {
     }
 
     private func applyKeyMappings() {
+        // 未齐备「输入监控」+「辅助功能」权限时绝不在内核中和普通键，
+        // 避免遥控器按键既无法被拦截重映射又失去了原生功能。
         _ = keyRemapper.apply(
-            customMappingEnabled: settings.customMappingEnabled,
+            customMappingEnabled: canRunCustomMapping,
             useHardwareFn: shouldUseHardwareFn
         )
     }
 
     private func reapplyHIDPipeline() {
         applyKeyMappings()
-        eventSuppressor.setEnabled(settings.customMappingEnabled)
-        if settings.customMappingEnabled && accessibilityGranted {
+        eventSuppressor.setEnabled(canRunCustomMapping)
+        if canRunCustomMapping {
             _ = eventSuppressor.start()
+            hidListener.start()
         } else {
             eventSuppressor.stop()
-        }
-
-        if settings.customMappingEnabled && inputMonitoringGranted {
-            hidListener.start()
-        } else if !settings.customMappingEnabled {
             hidListener.stop()
-            hidStatusText = "自定义映射已关闭（系统原生）"
-        } else {
-            hidListener.stop()
-            hidStatusText = "缺少「输入监控」权限"
+            if !settings.customMappingEnabled {
+                hidStatusText = "自定义映射已关闭（系统原生）"
+            } else if !inputMonitoringGranted {
+                hidStatusText = "缺少「输入监控」权限"
+            } else if !accessibilityGranted {
+                hidStatusText = "缺少「辅助功能」权限"
+            }
         }
     }
 

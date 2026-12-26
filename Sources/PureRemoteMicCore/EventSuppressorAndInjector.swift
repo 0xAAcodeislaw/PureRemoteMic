@@ -164,11 +164,11 @@ enum ActionInjector {
         case .returnKey:
             postKey(36)
         case .commandReturn:
-            postKey(36, flags: .maskCommand)
+            postShortcut(36, modifiers: .maskCommand)
         case .controlReturn:
-            postKey(36, flags: .maskControl)
+            postShortcut(36, modifiers: .maskControl)
         case .shiftReturn:
-            postKey(36, flags: .maskShift)
+            postShortcut(36, modifiers: .maskShift)
         case .deleteBackward:
             postKey(51)
         case .space:
@@ -198,47 +198,53 @@ enum ActionInjector {
         case .previousTrack:
             postSystemKey(18) // NX_KEYTYPE_PREVIOUS
         case .showDesktop:
-            postKey(103) // F11 显示桌面
+            // F11 需要携带 .maskSecondaryFn；不发送 Fn 的 flagsChanged 边沿，防止误触发听写。
+            postKey(103, flags: .maskSecondaryFn)
         case .switchApp:
-            postKey(48, flags: .maskCommand) // ⌘Tab
+            postShortcut(48, modifiers: .maskCommand) // ⌘Tab
         case .missionControl:
-            postKey(126, flags: .maskControl) // ⌃↑
+            postShortcut(126, modifiers: .maskControl, extraKeyFlags: [.maskSecondaryFn, .maskNumericPad])
         case .minimizeWindow:
-            postKey(46, flags: .maskCommand) // ⌘M
+            postShortcut(46, modifiers: .maskCommand) // ⌘M
         case .toggleFullScreen:
-            postKey(3, flags: [.maskCommand, .maskControl]) // ⌃⌘F
+            postShortcut(3, modifiers: [.maskCommand, .maskControl]) // ⌃⌘F
         case .lockScreen:
-            postKey(12, flags: [.maskCommand, .maskControl]) // ⌃⌘Q
+            postShortcut(12, modifiers: [.maskCommand, .maskControl]) // ⌃⌘Q
         case .screenshot:
-            postKey(21, flags: [.maskCommand, .maskShift]) // ⇧⌘4
+            postShortcut(21, modifiers: [.maskCommand, .maskShift]) // ⇧⌘4
         case .copy:
-            postKey(8, flags: .maskCommand) // ⌘C
+            postShortcut(8, modifiers: .maskCommand) // ⌘C
         case .paste:
-            postKey(9, flags: .maskCommand) // ⌘V
+            postShortcut(9, modifiers: .maskCommand) // ⌘V
         case .cut:
-            postKey(7, flags: .maskCommand) // ⌘X
+            postShortcut(7, modifiers: .maskCommand) // ⌘X
         case .undo:
-            postKey(6, flags: .maskCommand) // ⌘Z
+            postShortcut(6, modifiers: .maskCommand) // ⌘Z
         case .redo:
-            postKey(6, flags: [.maskCommand, .maskShift]) // ⇧⌘Z
+            postShortcut(6, modifiers: [.maskCommand, .maskShift]) // ⇧⌘Z
         case .selectAll:
-            postKey(0, flags: .maskCommand) // ⌘A
+            postShortcut(0, modifiers: .maskCommand) // ⌘A
         case .refresh:
-            postKey(15, flags: .maskCommand) // ⌘R
+            postShortcut(15, modifiers: .maskCommand) // ⌘R
         case .newTab:
-            postKey(17, flags: .maskCommand) // ⌘T
+            postShortcut(17, modifiers: .maskCommand) // ⌘T
         case .closeTab:
-            postKey(13, flags: .maskCommand) // ⌘W
+            postShortcut(13, modifiers: .maskCommand) // ⌘W
         case .previousTab:
-            postKey(48, flags: [.maskControl, .maskShift]) // ⌃⇧Tab
+            postShortcut(48, modifiers: [.maskControl, .maskShift]) // ⌃⇧Tab
         case .nextTab:
-            postKey(48, flags: .maskControl) // ⌃Tab
+            postShortcut(48, modifiers: .maskControl) // ⌃Tab
         case .scrollUp:
             postScroll(lines: 5)
         case .scrollDown:
             postScroll(lines: -5)
         case .customShortcut(let shortcut):
-            postKey(shortcut.keyCode, flags: CGEventFlags(rawValue: shortcut.modifiersRawValue))
+            let mods = CGEventFlags(rawValue: shortcut.modifiersRawValue)
+            if mods.isEmpty {
+                postKey(shortcut.keyCode)
+            } else {
+                postShortcut(shortcut.keyCode, modifiers: mods)
+            }
         }
     }
 
@@ -254,6 +260,48 @@ enum ActionInjector {
         down.post(tap: .cghidEventTap)
         usleep(12_000)
         up.post(tap: .cghidEventTap)
+    }
+
+    /// 完整发送组合快捷键的修饰键按下/松开边沿（flagsChanged），确保 Electron/聊天/AI 工具稳定识别。
+    static func postShortcut(
+        _ keyCode: CGKeyCode,
+        modifiers: CGEventFlags,
+        extraKeyFlags: CGEventFlags = []
+    ) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let modifierSpecs: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
+            (.maskControl, 59),
+            (.maskAlternate, 58),
+            (.maskShift, 56),
+            (.maskCommand, 55),
+        ]
+        let activeModifiers = modifierSpecs.filter { modifiers.contains($0.flag) }
+
+        var currentFlags: CGEventFlags = []
+        for spec in activeModifiers {
+            currentFlags.insert(spec.flag)
+            if let modDown = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: true) {
+                modDown.type = .flagsChanged
+                modDown.flags = currentFlags
+                modDown.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+                modDown.post(tap: .cghidEventTap)
+            }
+        }
+        usleep(5_000)
+
+        let combinedFlags = modifiers.union(extraKeyFlags)
+        postKey(keyCode, flags: combinedFlags)
+
+        usleep(5_000)
+        for spec in activeModifiers.reversed() {
+            currentFlags.remove(spec.flag)
+            if let modUp = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: false) {
+                modUp.type = .flagsChanged
+                modUp.flags = currentFlags
+                modUp.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+                modUp.post(tap: .cghidEventTap)
+            }
+        }
     }
 
     static func postModifierKey(mode: VoiceKeyMode, isDown: Bool) {

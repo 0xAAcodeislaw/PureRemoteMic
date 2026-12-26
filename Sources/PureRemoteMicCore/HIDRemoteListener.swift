@@ -395,19 +395,38 @@ final class HIDRemoteListener {
         let ptrKey = UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque())
         guard deviceContexts[ptrKey] == nil else { return }
 
+        // macOS 27 在写入 UserKeyMapping 后可能停止投递 manager 回调，
+        // 必须先打开设备（优先独占，失败则回退监听），才能稳定收到设备级报告回调。
+        let seizeResult = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
+        let isSeized = (seizeResult == kIOReturnSuccess)
+        let openResult: IOReturn = isSeized
+            ? seizeResult
+            : IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+
         let ctx = HIDDeviceContext(listener: self, device: device)
         deviceContexts[ptrKey] = ctx
-        IOHIDDeviceRegisterInputReportWithTimeStampCallback(
-            device,
-            ctx.buffer,
-            ctx.bufferLength,
-            deviceInputReport,
-            Unmanaged.passUnretained(ctx).toOpaque()
-        )
-        IOHIDDeviceScheduleWithRunLoop(device, loop, CFRunLoopMode.commonModes.rawValue)
+        if openResult == kIOReturnSuccess {
+            IOHIDDeviceRegisterInputReportWithTimeStampCallback(
+                device,
+                ctx.buffer,
+                ctx.bufferLength,
+                deviceInputReport,
+                Unmanaged.passUnretained(ctx).toOpaque()
+            )
+            IOHIDDeviceScheduleWithRunLoop(device, loop, CFRunLoopMode.commonModes.rawValue)
+        }
+
+        let statusText: String
+        if isSeized {
+            statusText = "遥控器 HID 已连接（独占）"
+        } else if openResult == kIOReturnSuccess {
+            statusText = "遥控器 HID 已连接（监听）"
+        } else {
+            statusText = "遥控器 HID 打开失败 (\(openResult))"
+        }
 
         DispatchQueue.main.async { [weak self] in
-            self?.onStatusChanged?("遥控器 HID 已连接")
+            self?.onStatusChanged?(statusText)
             self?.onDeviceMatched?()
         }
     }
@@ -425,6 +444,7 @@ final class HIDRemoteListener {
             if let loop = workerRunLoop {
                 IOHIDDeviceUnscheduleFromRunLoop(device, loop, CFRunLoopMode.commonModes.rawValue)
             }
+            IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         DispatchQueue.main.async { [weak self] in
             self?.resetMainState()
