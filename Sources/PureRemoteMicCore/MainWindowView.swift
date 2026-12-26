@@ -1,8 +1,15 @@
 import SwiftUI
 
+struct ActionPickerTarget: Identifiable, Equatable {
+    let button: RemoteButton
+    let trigger: ButtonTrigger
+    var id: String { "\(button.rawValue)-\(trigger.rawValue)" }
+}
+
 final class MainWindowUIState: ObservableObject {
     @Published var selectedTab: MainWindowView.MainTab = .mapping
     @Published var selectedButton: RemoteButton?
+    @Published var pickerTarget: ActionPickerTarget?
     @Published var recorderTarget: (button: RemoteButton, trigger: ButtonTrigger)?
     @Published var recorder = ShortcutRecorderController()
 }
@@ -283,14 +290,26 @@ public struct MainWindowView: View {
                                 isSelected: uiState.selectedButton == button,
                                 isPressed: model.activeButtons.contains(button),
                                 isEnabled: model.settings.customMappingEnabled,
+                                activePickerTrigger: uiState.pickerTarget?.button == button ? uiState.pickerTarget?.trigger : nil,
                                 onSelect: { uiState.selectedButton = button },
+                                onOpenPicker: { trigger in
+                                    uiState.selectedButton = button
+                                    uiState.pickerTarget = ActionPickerTarget(button: button, trigger: trigger)
+                                },
+                                onDismissPicker: {
+                                    if uiState.pickerTarget?.button == button {
+                                        uiState.pickerTarget = nil
+                                    }
+                                },
                                 onActionChange: { trigger, action in
                                     model.updateButtonAction(button: button, trigger: trigger, action: action)
+                                    uiState.pickerTarget = nil
                                 },
                                 onRepeatChange: { repeatOnHold in
                                     model.updateButtonRepeat(button: button, repeatOnHold: repeatOnHold)
                                 },
                                 onRecordShortcut: { trigger in
+                                    uiState.pickerTarget = nil
                                     uiState.recorderTarget = (button, trigger)
                                 }
                             )
@@ -321,14 +340,26 @@ public struct MainWindowView: View {
                                 isSelected: uiState.selectedButton == button,
                                 isPressed: model.activeButtons.contains(button),
                                 isEnabled: model.settings.customMappingEnabled,
+                                activePickerTrigger: uiState.pickerTarget?.button == button ? uiState.pickerTarget?.trigger : nil,
                                 onSelect: { uiState.selectedButton = button },
+                                onOpenPicker: { trigger in
+                                    uiState.selectedButton = button
+                                    uiState.pickerTarget = ActionPickerTarget(button: button, trigger: trigger)
+                                },
+                                onDismissPicker: {
+                                    if uiState.pickerTarget?.button == button {
+                                        uiState.pickerTarget = nil
+                                    }
+                                },
                                 onActionChange: { trigger, action in
                                     model.updateButtonAction(button: button, trigger: trigger, action: action)
+                                    uiState.pickerTarget = nil
                                 },
                                 onRepeatChange: { repeatOnHold in
                                     model.updateButtonRepeat(button: button, repeatOnHold: repeatOnHold)
                                 },
                                 onRecordShortcut: { trigger in
+                                    uiState.pickerTarget = nil
                                     uiState.recorderTarget = (button, trigger)
                                 }
                             )
@@ -607,7 +638,10 @@ private struct ButtonMappingCard: View {
     let isSelected: Bool
     let isPressed: Bool
     let isEnabled: Bool
+    let activePickerTrigger: ButtonTrigger?
     let onSelect: () -> Void
+    let onOpenPicker: (ButtonTrigger) -> Void
+    let onDismissPicker: () -> Void
     let onActionChange: (ButtonTrigger, ButtonAction) -> Void
     let onRepeatChange: (Bool) -> Void
     let onRecordShortcut: (ButtonTrigger) -> Void
@@ -615,12 +649,17 @@ private struct ButtonMappingCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: button.systemImage)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isPressed ? Color.accentColor : .secondary)
-                    .frame(width: 14)
-                Text(button.displayName)
-                    .font(.system(size: 12, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: button.systemImage)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isPressed ? Color.accentColor : .secondary)
+                        .frame(width: 14)
+                    Text(button.displayName)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+
                 Spacer()
                 if config.singleClick.isRepeatable && config.doubleClick == .none && config.longPress == .none {
                     Button {
@@ -642,7 +681,7 @@ private struct ButtonMappingCard: View {
 
             HStack(spacing: 6) {
                 ForEach(ButtonTrigger.allCases) { trigger in
-                    triggerMenu(for: trigger)
+                    triggerButton(for: trigger)
                 }
             }
         }
@@ -660,30 +699,13 @@ private struct ButtonMappingCard: View {
                 )
         )
         .opacity(isEnabled ? 1 : 0.55)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
     }
 
-    private func triggerMenu(for trigger: ButtonTrigger) -> some View {
+    private func triggerButton(for trigger: ButtonTrigger) -> some View {
         let action = config.action(for: trigger)
-        return Menu {
-            Button("无动作") {
-                onActionChange(trigger, .none)
-            }
-            Divider()
-            ForEach(ButtonActionCategory.allCases) { category in
-                Menu(category.rawValue) {
-                    ForEach(category.actions, id: \.self) { candidate in
-                        Button(candidate.displayName) {
-                            onActionChange(trigger, candidate)
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button("录制自定义快捷键…") {
-                onRecordShortcut(trigger)
-            }
+        let isPresenting = activePickerTrigger == trigger
+        return Button {
+            onOpenPicker(trigger)
         } label: {
             VStack(spacing: 1) {
                 Text(trigger.displayName)
@@ -696,16 +718,126 @@ private struct ButtonMappingCard: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .padding(.horizontal, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                    .fill(isPresenting ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.055))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .popover(
+            isPresented: Binding(
+                get: { isPresenting },
+                set: { presented in
+                    if !presented { onDismissPicker() }
+                }
+            ),
+            arrowEdge: .bottom
+        ) {
+            ActionPickerPopoverView(
+                title: "\(button.displayName) · \(trigger.displayName)",
+                currentAction: action,
+                onSelect: { selected in
+                    onActionChange(trigger, selected)
+                },
+                onRecordShortcut: {
+                    onRecordShortcut(trigger)
+                }
             )
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .disabled(!isEnabled)
+    }
+}
+
+private struct ActionPickerPopoverView: View {
+    let title: String
+    let currentAction: ButtonAction
+    let onSelect: (ButtonAction) -> Void
+    let onRecordShortcut: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+
+            HStack(spacing: 8) {
+                Button {
+                    onSelect(.none)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("无动作")
+                        if currentAction == .none {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+
+                Button {
+                    onRecordShortcut()
+                } label: {
+                    Label("自定义录制…", systemImage: "keyboard")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(ButtonActionCategory.allCases) { category in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(category.rawValue)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
+                                ForEach(category.actions, id: \.self) { candidate in
+                                    let selected = candidate == currentAction
+                                    Button {
+                                        onSelect(candidate)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(candidate.displayName)
+                                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            if selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .bold))
+                                            }
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                        )
+                                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            }
+        }
+        .frame(width: 280, height: 340)
     }
 }
 

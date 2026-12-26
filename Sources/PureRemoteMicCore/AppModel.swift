@@ -70,6 +70,7 @@ public final class AppModel: ObservableObject {
     private var softwareVoiceKeyHeld = false
     private var monitorTimer: Timer?
     private var audioDecayTimer: Timer?
+    private var lastAudioLevelPublishedAt: TimeInterval = 0
     private var hasStarted = false
 
     public init() {
@@ -280,10 +281,12 @@ public final class AppModel: ObservableObject {
     func refreshPermissions() {
         let oldInput = inputMonitoringGranted
         let oldAx = accessibilityGranted
-        inputMonitoringGranted = HIDRemoteListener.isInputMonitoringGranted
-        accessibilityGranted = ActionInjector.isAccessibilityTrusted
+        let newInput = HIDRemoteListener.isInputMonitoringGranted
+        let newAx = ActionInjector.isAccessibilityTrusted
+        if oldInput != newInput { inputMonitoringGranted = newInput }
+        if oldAx != newAx { accessibilityGranted = newAx }
 
-        if hasStarted && (oldInput != inputMonitoringGranted || oldAx != accessibilityGranted) {
+        if hasStarted && (oldInput != newInput || oldAx != newAx) {
             reapplyHIDPipeline()
         }
     }
@@ -405,10 +408,17 @@ public final class AppModel: ObservableObject {
         monitorTimer?.invalidate()
         monitorTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshPermissions()
+                guard let self else { return }
+                self.refreshPermissions()
                 let defaultInput = CoreAudioHelper.currentDefaultInputDevice()
-                self?.currentDefaultInputName = defaultInput?.name ?? "未检测到"
-                self?.currentDefaultInputUID = defaultInput?.uid
+                let newName = defaultInput?.name ?? "未检测到"
+                let newUID = defaultInput?.uid
+                if self.currentDefaultInputName != newName {
+                    self.currentDefaultInputName = newName
+                }
+                if self.currentDefaultInputUID != newUID {
+                    self.currentDefaultInputUID = newUID
+                }
             }
         }
     }
@@ -507,7 +517,13 @@ extension AppModel: XiaomiBLEManagerDelegate {
     nonisolated func bleManager(_ manager: XiaomiBLEManager, didDecodeSamples samples: [Int16], rmsLevel: Float) {
         Task { @MainActor in
             self.audioEngine.writeSamples(samples, gainPercent: self.settings.outputGainPercent)
-            self.audioLevel = max(rmsLevel, self.audioLevel * 0.72)
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - self.lastAudioLevelPublishedAt >= 0.065 else { return }
+            let smoothedLevel = max(rmsLevel, self.audioLevel * 0.72)
+            if abs(smoothedLevel - self.audioLevel) >= 0.015 {
+                self.lastAudioLevelPublishedAt = now
+                self.audioLevel = smoothedLevel
+            }
         }
     }
 }

@@ -238,6 +238,23 @@ struct PureRemoteMicTests {
             targetDeviceID: 66
         ))
     }
+
+    @Test("发送与换行快捷动作序列化与展示名")
+    func sendAndNewlineActionsCodable() throws {
+        let actions: [(ButtonAction, String)] = [
+            (.returnKey, "回车 (↩)"),
+            (.commandReturn, "发送 (⌘↩)"),
+            (.controlReturn, "发送 (⌃↩)"),
+            (.shiftReturn, "换行 (⇧↩)"),
+        ]
+        for (action, expectedName) in actions {
+            #expect(action.displayName == expectedName)
+            let data = try JSONEncoder().encode(action)
+            let decoded = try JSONDecoder().decode(ButtonAction.self, from: data)
+            #expect(decoded == action)
+        }
+        #expect(ButtonActionCategory.common.actions.contains(.commandReturn))
+    }
 }
 
 private extension AppSettings {

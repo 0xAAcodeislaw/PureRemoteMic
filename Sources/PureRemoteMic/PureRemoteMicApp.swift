@@ -9,12 +9,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: NSWindow?
     private var refreshTimer: Timer?
 
+    private struct StatusSnapshot: Equatable {
+        let symbolName: String
+        let isStreaming: Bool
+        let batteryTitle: String
+        let statusSummary: String
+        let micSummary: String
+    }
+
+    private var lastStatusSnapshot: StatusSnapshot?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
         model.start()
 
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.updateStatusItem()
             }
@@ -76,19 +86,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusItem(for target: NSStatusItem? = nil) {
         guard let item = target ?? statusItem else { return }
+        let snapshot = StatusSnapshot(
+            symbolName: model.menuBarSymbolName,
+            isStreaming: model.isVoiceStreaming,
+            batteryTitle: model.menuBarBatteryTitle,
+            statusSummary: model.statusMenuSummary,
+            micSummary: model.virtualMicSummary
+        )
+        guard target != nil || snapshot != lastStatusSnapshot else { return }
+        lastStatusSnapshot = snapshot
+
         if let button = item.button {
-            let symbol = NSImage(systemSymbolName: model.menuBarSymbolName, accessibilityDescription: "PureRemoteMic")
-            symbol?.isTemplate = !model.isVoiceStreaming
+            let symbol = NSImage(systemSymbolName: snapshot.symbolName, accessibilityDescription: "PureRemoteMic")
+            symbol?.isTemplate = !snapshot.isStreaming
             button.image = symbol
-            button.contentTintColor = model.isVoiceStreaming ? .systemBlue : nil
-            button.title = model.menuBarBatteryTitle
+            button.contentTintColor = snapshot.isStreaming ? .systemBlue : nil
+            button.title = snapshot.batteryTitle
         }
         if let menu = item.menu {
             if let statusLine = menu.item(withTag: 100) {
-                statusLine.title = model.statusMenuSummary
+                statusLine.title = snapshot.statusSummary
             }
             if let micLine = menu.item(withTag: 101) {
-                micLine.title = model.virtualMicSummary
+                micLine.title = snapshot.micSummary
             }
         }
     }

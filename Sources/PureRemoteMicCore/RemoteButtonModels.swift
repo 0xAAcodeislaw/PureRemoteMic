@@ -193,7 +193,8 @@ enum ButtonActionCategory: String, CaseIterable, Identifiable {
         switch self {
         case .common:
             return [
-                .escape, .returnKey, .deleteBackward, .space, .tab,
+                .escape, .returnKey, .commandReturn, .controlReturn, .shiftReturn,
+                .deleteBackward, .space, .tab,
                 .arrowUp, .arrowDown, .arrowLeft, .arrowRight, .contextMenu,
             ]
         case .media:
@@ -221,6 +222,9 @@ enum ButtonAction: Codable, Equatable, Hashable {
     // 常用键
     case escape
     case returnKey
+    case commandReturn
+    case controlReturn
+    case shiftReturn
     case deleteBackward
     case space
     case tab
@@ -265,7 +269,10 @@ enum ButtonAction: Codable, Equatable, Hashable {
         switch self {
         case .none: return "无动作"
         case .escape: return "Esc"
-        case .returnKey: return "回车"
+        case .returnKey: return "回车 (↩)"
+        case .commandReturn: return "发送 (⌘↩)"
+        case .controlReturn: return "发送 (⌃↩)"
+        case .shiftReturn: return "换行 (⇧↩)"
         case .deleteBackward: return "退格"
         case .space: return "空格"
         case .tab: return "Tab"

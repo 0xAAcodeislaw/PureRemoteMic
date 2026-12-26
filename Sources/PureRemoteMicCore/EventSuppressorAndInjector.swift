@@ -163,6 +163,12 @@ enum ActionInjector {
             postKey(53)
         case .returnKey:
             postKey(36)
+        case .commandReturn:
+            postKey(36, flags: .maskCommand)
+        case .controlReturn:
+            postKey(36, flags: .maskControl)
+        case .shiftReturn:
+            postKey(36, flags: .maskShift)
         case .deleteBackward:
             postKey(51)
         case .space:
