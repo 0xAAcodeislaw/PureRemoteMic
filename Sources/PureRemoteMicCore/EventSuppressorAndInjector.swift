@@ -270,10 +270,18 @@ enum ActionInjector {
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
         else { return }
-        // 对齐上游 ShortcutEventSequence：方向键（123...126）需显式携带 Fn + NumericPad 位。
+        // 对齐上游 ShortcutEventSequence：方向键（123...126）需显式携带 Fn + NumericPad 位；
+        // 功能/导航键携带内在 Fn 位，小键盘键携带 NumericPad 位（Esc=53 / 菜单=110 不受影响）。
         var effectiveFlags = flags
         if (123...126).contains(keyCode) {
             effectiveFlags.formUnion([.maskSecondaryFn, .maskNumericPad])
+        } else {
+            if ShortcutKeyCatalog.intrinsicFnKeyCodes.contains(keyCode) {
+                effectiveFlags.insert(.maskSecondaryFn)
+            }
+            if ShortcutKeyCatalog.intrinsicNumericPadKeyCodes.contains(keyCode) {
+                effectiveFlags.insert(.maskNumericPad)
+            }
         }
         down.flags = effectiveFlags
         up.flags = effectiveFlags
@@ -310,6 +318,7 @@ enum ActionInjector {
     ) {
         let source = CGEventSource(stateID: .hidSystemState)
         let modifierSpecs: [(flag: CGEventFlags, deviceBit: CGEventFlags, keyCode: CGKeyCode)] = [
+            (.maskSecondaryFn, [], 63),
             (.maskControl, CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK)), 59),
             (.maskAlternate, CGEventFlags(rawValue: UInt64(NX_DEVICELALTKEYMASK)), 58),
             (.maskShift, CGEventFlags(rawValue: UInt64(NX_DEVICELSHIFTKEYMASK)), 56),

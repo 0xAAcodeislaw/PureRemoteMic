@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import PureRemoteMicCore
@@ -293,6 +294,180 @@ struct PureRemoteMicTests {
             #expect(decoded == action)
         }
         #expect(ButtonActionCategory.common.actions.contains(.commandReturn))
+    }
+
+    // MARK: - 自定义快捷键全局捕获
+
+    @MainActor
+    private func waitOnMainQueue(for seconds: TimeInterval = 0.02) async {
+        let ns = UInt64(max(0.005, seconds) * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: ns)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    @Test("全局录制器捕获 ⌘空格 并拦截自动重复与 keyUp")
+    @MainActor
+    func shortcutRecorderCapturesCommandSpaceAndSuppressesEvents() async {
+        let controller = ShortcutRecorderController()
+        var recorded: [CustomShortcut] = []
+        var cancelCount = 0
+        controller.prepareForTesting(
+            onRecorded: { recorded.append($0) },
+            onCancel: { cancelCount += 1 }
+        )
+
+        let source = CGEventSource(stateID: .hidSystemState)
+        let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true)!
+        cmdDown.type = .flagsChanged
+        cmdDown.flags = .maskCommand
+        #expect(controller.processCGEventForTesting(type: .flagsChanged, event: cmdDown) == true)
+        #expect(controller.previewText == "⌘ + 请按主键…")
+        #expect(controller.isHighlightingPreview == true)
+
+        let spaceDown = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: true)!
+        spaceDown.flags = .maskCommand
+        #expect(controller.processCGEventForTesting(type: .keyDown, event: spaceDown) == true)
+
+        let spaceRepeat = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: true)!
+        spaceRepeat.flags = .maskCommand
+        spaceRepeat.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        #expect(controller.processCGEventForTesting(type: .keyDown, event: spaceRepeat) == true)
+
+        let spaceUp = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: false)!
+        spaceUp.flags = .maskCommand
+        #expect(controller.processCGEventForTesting(type: .keyUp, event: spaceUp) == true)
+
+        await waitOnMainQueue()
+        #expect(cancelCount == 0)
+        #expect(recorded == [
+            CustomShortcut(
+                keyCode: 49,
+                modifiersRawValue: CGEventFlags.maskCommand.rawValue,
+                displayText: "⌘空格"
+            ),
+        ])
+    }
+
+    @Test("全局录制器捕获 ⌃⌥⌘4、固定解析 ⇧⌘4 键名，并区分 Esc 取消与 ⌥⌘Esc")
+    @MainActor
+    func shortcutRecorderComplexChordsAndEscapeHandling() async {
+        let source = CGEventSource(stateID: .hidSystemState)
+
+        // 1. ⌃⌥⌘4
+        let c1 = ShortcutRecorderController()
+        var r1: [CustomShortcut] = []
+        c1.prepareForTesting(onRecorded: { r1.append($0) }, onCancel: {})
+        let allMods = CGEventFlags([.maskControl, .maskAlternate, .maskCommand])
+        let modsDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true)!
+        modsDown.type = .flagsChanged
+        modsDown.flags = allMods
+        #expect(c1.processCGEventForTesting(type: .flagsChanged, event: modsDown) == true)
+        #expect(c1.previewText == "⌃⌥⌘ + 请按主键…")
+
+        let key4Down = CGEvent(keyboardEventSource: source, virtualKey: 21, keyDown: true)!
+        key4Down.flags = allMods
+        #expect(c1.processCGEventForTesting(type: .keyDown, event: key4Down) == true)
+
+        let key4Up = CGEvent(keyboardEventSource: source, virtualKey: 21, keyDown: false)!
+        key4Up.flags = allMods
+        #expect(c1.processCGEventForTesting(type: .keyUp, event: key4Up) == true)
+        await waitOnMainQueue()
+        #expect(r1.count == 1)
+        #expect(r1.first?.displayText == "⌃⌥⌘4")
+        #expect(r1.first?.keyCode == 21)
+
+        // 2. ⇧⌘4 必须保持数字 "4" 而不是 "$"
+        let shiftCmd4 = ShortcutRecorderController.makeShortcut(
+            keyCode: 21,
+            flags: [.maskShift, .maskCommand],
+            fallbackCharacters: "$"
+        )
+        #expect(shiftCmd4.displayText == "⇧⌘4")
+
+        // 3. 单按 Esc 取消
+        let c2 = ShortcutRecorderController()
+        var r2: [CustomShortcut] = []
+        var c2Cancelled = false
+        c2.prepareForTesting(onRecorded: { r2.append($0) }, onCancel: { c2Cancelled = true })
+        let escDown = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true)!
+        escDown.flags = []
+        let escUp = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false)!
+        escUp.flags = []
+        #expect(c2.processCGEventForTesting(type: .keyDown, event: escDown) == true)
+        #expect(c2.processCGEventForTesting(type: .keyUp, event: escUp) == true)
+        await waitOnMainQueue()
+        #expect(c2Cancelled == true)
+        #expect(r2.isEmpty)
+
+        // 4. ⌥⌘Esc 正常录制而非取消
+        let c3 = ShortcutRecorderController()
+        var r3: [CustomShortcut] = []
+        var c3Cancelled = false
+        c3.prepareForTesting(onRecorded: { r3.append($0) }, onCancel: { c3Cancelled = true })
+        let optCmdEscDown = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true)!
+        optCmdEscDown.flags = [.maskAlternate, .maskCommand]
+        let optCmdEscUp = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false)!
+        optCmdEscUp.flags = [.maskAlternate, .maskCommand]
+        #expect(c3.processCGEventForTesting(type: .keyDown, event: optCmdEscDown) == true)
+        #expect(c3.processCGEventForTesting(type: .keyUp, event: optCmdEscUp) == true)
+        await waitOnMainQueue()
+        #expect(c3Cancelled == false)
+        #expect(r3.first?.displayText == "⌥⌘Esc")
+    }
+
+    @Test("全局录制器放行自身合成事件并支持手动点选 ⌃⌥⌘4")
+    @MainActor
+    func shortcutRecorderIgnoresSyntheticEventsAndCommitsManual() {
+        let controller = ShortcutRecorderController()
+        var recorded: [CustomShortcut] = []
+        var cancelled = false
+        controller.prepareForTesting(onRecorded: { recorded.append($0) }, onCancel: { cancelled = true })
+
+        let source = CGEventSource(stateID: .hidSystemState)
+        let synthetic = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: true)!
+        synthetic.flags = .maskCommand
+        synthetic.setIntegerValueField(.eventSourceUserData, value: pureRemoteSyntheticEventMarker)
+        #expect(controller.processCGEventForTesting(type: .keyDown, event: synthetic) == false)
+        #expect(recorded.isEmpty)
+        #expect(!cancelled)
+
+        controller.manualControl = true
+        controller.manualOption = true
+        controller.manualShift = false
+        controller.manualCommand = true
+        controller.manualFunction = false
+        controller.manualKeyCode = 21
+        #expect(controller.manualShortcut.displayText == "⌃⌥⌘4")
+        controller.commitManualShortcut()
+        #expect(recorded == [
+            CustomShortcut(
+                keyCode: 21,
+                modifiersRawValue: CGEventFlags([.maskControl, .maskAlternate, .maskCommand]).rawValue,
+                displayText: "⌃⌥⌘4"
+            ),
+        ])
+    }
+
+    @Test("导航与功能键自动忽略硬件自带 Fn 标志位")
+    func shortcutRecorderStripsIntrinsicFnFlag() {
+        let f11 = ShortcutRecorderController.makeShortcut(keyCode: 103, flags: .maskSecondaryFn)
+        #expect(f11.displayText == "F11")
+        #expect(f11.modifiersRawValue == 0)
+
+        let cmdArrowUp = ShortcutRecorderController.makeShortcut(
+            keyCode: 126,
+            flags: [.maskCommand, .maskSecondaryFn, .maskNumericPad]
+        )
+        #expect(cmdArrowUp.displayText == "⌘↑")
+        #expect(cmdArrowUp.modifiersRawValue == CGEventFlags.maskCommand.rawValue)
+
+        let fnE = ShortcutRecorderController.makeShortcut(keyCode: 14, flags: .maskSecondaryFn)
+        #expect(fnE.displayText == "🌐E")
+        #expect(fnE.modifiersRawValue == CGEventFlags.maskSecondaryFn.rawValue)
     }
 }
 

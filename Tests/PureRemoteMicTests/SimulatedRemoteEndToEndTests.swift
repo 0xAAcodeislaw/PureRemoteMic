@@ -503,4 +503,69 @@ struct SimulatedRemoteEndToEndTests {
         // 验证左 Option 常量也被引用并正确编码
         #expect(VoiceKeyMode.leftOption.eventFlags.rawValue == Self.optLeftMask)
     }
+
+    // MARK: - 8. 录制后的 ⌘空格 与 ⌃⌥⌘4 绑定到实体键的端到端触发
+
+    @Test("录制的 ⌘空格 与 ⌃⌥⌘4 绑定到遥控器按键后完整成对注入且修饰键归零")
+    @MainActor
+    func recordedGlobalHotkeysBoundToRemoteButtonsEndToEnd() async {
+        let cmdSpace = ShortcutRecorderController.makeShortcut(keyCode: 49, flags: .maskCommand)
+        let ctrlOptCmd4 = ShortcutRecorderController.makeShortcut(
+            keyCode: 21,
+            flags: [.maskControl, .maskAlternate, .maskCommand]
+        )
+        #expect(cmdSpace.displayText == "⌘空格")
+        #expect(ctrlOptCmd4.displayText == "⌃⌥⌘4")
+
+        var configs = defaultButtonConfigs
+        configs[.tv] = ButtonConfig(singleClick: .customShortcut(cmdSpace))
+        configs[.menu] = ButtonConfig(singleClick: .customShortcut(ctrlOptCmd4))
+
+        let listener = HIDRemoteListener(
+            doubleClickDelay: 0.08,
+            longPressDelay: 0.16,
+            repeatInitialDelay: 0.30,
+            repeatInterval: 0.10,
+            configProvider: { (true, configs) }
+        )
+        listener.onActionTriggered = { _, _, action in
+            ActionInjector.perform(action)
+        }
+
+        // TV 键 → ⌘空格
+        await withRecorder { box in
+            listener.simulateHIDReport(usages: [RemoteButton.tv.hidUsage], timestampNanoseconds: 12_000_000_000)
+            await waitOnMainQueue(for: 0.015)
+            listener.simulateHIDReport(usages: [], timestampNanoseconds: 12_020_000_000)
+            await waitOnMainQueue(for: 0.015)
+
+            #expect(box.events == [
+                .flagsChanged(keyCode: 55, flags: Self.cmdLeftMask, userData: pureRemoteSyntheticEventMarker),
+                .key(keyCode: 49, isDown: true, flags: Self.cmdLeftMask, userData: pureRemoteSyntheticEventMarker),
+                .key(keyCode: 49, isDown: false, flags: Self.cmdLeftMask, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 55, flags: 0, userData: pureRemoteSyntheticEventMarker),
+            ])
+        }
+
+        // 菜单键 → ⌃⌥⌘4
+        await withRecorder { box in
+            let ctrlOpt = Self.ctrlLeftMask | Self.optLeftMask
+            let ctrlOptCmd = ctrlOpt | Self.cmdLeftMask
+            listener.simulateHIDReport(usages: [RemoteButton.menu.hidUsage], timestampNanoseconds: 12_300_000_000)
+            await waitOnMainQueue(for: 0.015)
+            listener.simulateHIDReport(usages: [], timestampNanoseconds: 12_320_000_000)
+            await waitOnMainQueue(for: 0.015)
+
+            #expect(box.events == [
+                .flagsChanged(keyCode: 59, flags: Self.ctrlLeftMask, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 58, flags: ctrlOpt, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 55, flags: ctrlOptCmd, userData: pureRemoteSyntheticEventMarker),
+                .key(keyCode: 21, isDown: true, flags: ctrlOptCmd, userData: pureRemoteSyntheticEventMarker),
+                .key(keyCode: 21, isDown: false, flags: ctrlOptCmd, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 55, flags: ctrlOpt, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 58, flags: Self.ctrlLeftMask, userData: pureRemoteSyntheticEventMarker),
+                .flagsChanged(keyCode: 59, flags: 0, userData: pureRemoteSyntheticEventMarker),
+            ])
+        }
+    }
 }
