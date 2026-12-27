@@ -568,4 +568,45 @@ struct SimulatedRemoteEndToEndTests {
             ])
         }
     }
+
+    // MARK: - 9. 一键打开 / 切换指定 App 端到端模拟
+
+    @Test("绑定 launchApp 到遥控器按键后精确触发目标应用且不产生键盘事件")
+    @MainActor
+    func launchAppBoundToRemoteButtonEndToEnd() async {
+        let target = AppLaunchTarget(
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/Applications/Safari.app",
+            displayName: "Safari"
+        )
+        var configs = defaultButtonConfigs
+        configs[.tv] = ButtonConfig(singleClick: .launchApp(target))
+
+        let listener = HIDRemoteListener(
+            doubleClickDelay: 0.08,
+            longPressDelay: 0.16,
+            repeatInitialDelay: 0.30,
+            repeatInterval: 0.10,
+            configProvider: { (true, configs) }
+        )
+        listener.onActionTriggered = { _, _, action in
+            ActionInjector.perform(action)
+        }
+
+        var launched: [AppLaunchTarget] = []
+        ActionInjector.testAppLauncher = { app in
+            launched.append(app)
+        }
+        defer { ActionInjector.testAppLauncher = nil }
+
+        await withRecorder { box in
+            listener.simulateHIDReport(usages: [RemoteButton.tv.hidUsage], timestampNanoseconds: 13_000_000_000)
+            await waitOnMainQueue(for: 0.015)
+            listener.simulateHIDReport(usages: [], timestampNanoseconds: 13_020_000_000)
+            await waitOnMainQueue(for: 0.015)
+
+            #expect(launched == [target])
+            #expect(box.events.isEmpty)
+        }
+    }
 }

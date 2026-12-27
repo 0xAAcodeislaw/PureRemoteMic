@@ -161,6 +161,8 @@ enum ActionInjector {
     static let contextualMenuKeyCode: CGKeyCode = 110
     /// 供模拟测试拦截真实构造完成的 CGEvent，避免向用户当前桌面发送真实按键。
     static var testEventRecorder: ((RecordedInjectedEvent) -> Void)?
+    /// 供模拟测试拦截打开 App 动作，避免弹出真实应用。
+    static var testAppLauncher: ((AppLaunchTarget) -> Void)?
 
     static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
@@ -261,6 +263,43 @@ enum ActionInjector {
                 postKey(shortcut.keyCode)
             } else {
                 postShortcut(shortcut.keyCode, modifiers: mods)
+            }
+        case .launchApp(let target):
+            launchApp(target)
+        }
+    }
+
+    static func launchApp(_ target: AppLaunchTarget) {
+        if let launcher = testAppLauncher {
+            launcher(target)
+            return
+        }
+
+        let resolvedURL: URL? = {
+            if let bundleID = target.bundleIdentifier,
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            {
+                return url
+            }
+            let fallback = URL(fileURLWithPath: target.bundlePath)
+            if FileManager.default.fileExists(atPath: fallback.path) {
+                return fallback
+            }
+            return nil
+        }()
+
+        DispatchQueue.main.async {
+            if let url = resolvedURL {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                config.hidesOthers = false
+                NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+                return
+            }
+            if let bundleID = target.bundleIdentifier,
+               let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+            {
+                running.activate(options: [.activateAllWindows])
             }
         }
     }

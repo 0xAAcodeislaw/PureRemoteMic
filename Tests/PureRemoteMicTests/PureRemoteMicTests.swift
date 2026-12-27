@@ -469,6 +469,101 @@ struct PureRemoteMicTests {
         #expect(fnE.displayText == "🌐E")
         #expect(fnE.modifiersRawValue == CGEventFlags.maskSecondaryFn.rawValue)
     }
+
+    // MARK: - 打开 App / HUD 格式化 / 配置备份
+
+    @Test("AppLaunchTarget 与 launchApp 动作序列化和展示名")
+    func launchAppActionCodableAndDisplayName() throws {
+        let target = AppLaunchTarget(
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/Applications/Safari.app",
+            displayName: "Safari"
+        )
+        let action = ButtonAction.launchApp(target)
+        #expect(action.displayName == "打开 Safari")
+        #expect(!action.isRepeatable)
+
+        let data = try JSONEncoder().encode(action)
+        let decoded = try JSONDecoder().decode(ButtonAction.self, from: data)
+        #expect(decoded == action)
+    }
+
+    @Test("SettingsStore 导出备份剥离本机 UUID，导入保留本机 UUID 并兼容 v1")
+    func settingsBackupRoundTripAndSanitization() throws {
+        let store = SettingsStore(defaults: UserDefaults(suiteName: "com.pureremotemic.tests.backup.\(UUID().uuidString)")!)
+        let safari = AppLaunchTarget(
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/Applications/Safari.app",
+            displayName: "Safari"
+        )
+        var source = AppSettings.defaults
+        source.appearance = .dark
+        source.showActionHUD = false
+        source.outputGainPercent = 320
+        source.lastPeripheralUUID = "11111111-1111-1111-1111-111111111111"
+        source.fallbackInputDeviceUID = "Source-Mic-UID"
+        source.updateButtonForTest(.tv, .launchApp(safari))
+        source.updateButtonForTest(.menu, .customShortcut(CustomShortcut(
+            keyCode: 21,
+            modifiersRawValue: CGEventFlags([.maskControl, .maskAlternate, .maskCommand]).rawValue,
+            displayText: "⌃⌥⌘4"
+        )))
+
+        let exported = try store.encodeBackup(settings: source, appVersion: "1.0.0", exportedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let exportedString = String(data: exported, encoding: .utf8)!
+        #expect(!exportedString.contains("11111111-1111-1111-1111-111111111111"))
+        #expect(!exportedString.contains("Source-Mic-UID"))
+
+        var current = AppSettings.defaults
+        current.lastPeripheralUUID = "22222222-2222-2222-2222-222222222222"
+        current.fallbackInputDeviceUID = "Current-Mic-UID"
+
+        let imported = try store.decodeBackup(data: exported, preserving: current)
+        #expect(imported.appearance == .dark)
+        #expect(imported.showActionHUD == false)
+        #expect(imported.outputGainPercent == 320)
+        #expect(imported.config(for: .tv).singleClick == .launchApp(safari))
+        #expect(imported.config(for: .menu).singleClick == source.config(for: .menu).singleClick)
+        #expect(imported.lastPeripheralUUID == "22222222-2222-2222-2222-222222222222")
+        #expect(imported.fallbackInputDeviceUID == "Current-Mic-UID")
+
+        // 兼容裸 v1 JSON 导入并自动迁移 100% -> 400%
+        let legacyJSON = Data(#"{"outputGainPercent":100,"appearance":"light"}"#.utf8)
+        let migrated = try store.decodeBackup(data: legacyJSON, preserving: current)
+        #expect(migrated.settingsVersion == AppSettings.currentVersion)
+        #expect(migrated.outputGainPercent == 400)
+        #expect(migrated.appearance == .light)
+        #expect(migrated.showActionHUD == true)
+        #expect(migrated.lastPeripheralUUID == "22222222-2222-2222-2222-222222222222")
+
+        // 非法 JSON 抛错
+        let invalidData = Data("not-a-valid-json".utf8)
+        #expect(throws: SettingsBackupError.invalidFormat) {
+            _ = try store.decodeBackup(data: invalidData, preserving: current)
+        }
+    }
+
+    @Test("ActionHUDFormatter 正确生成单击、双击、长按提示，无动作返回 nil")
+    func actionHUDFormatterPayloads() {
+        #expect(ActionHUDFormatter.payload(for: .ok, trigger: .singleClick, action: .none) == nil)
+
+        let single = ActionHUDFormatter.payload(for: .ok, trigger: .singleClick, action: .commandReturn)
+        #expect(single == ActionHUDPayload(symbolName: "circle.circle", title: "发送 (⌘↩)", subtitle: "确定键"))
+
+        let doubleTap = ActionHUDFormatter.payload(
+            for: .tv,
+            trigger: .doubleClick,
+            action: .launchApp(AppLaunchTarget(bundleIdentifier: "com.apple.Terminal", bundlePath: "/System/Applications/Utilities/Terminal.app", displayName: "终端"))
+        )
+        #expect(doubleTap == ActionHUDPayload(symbolName: "app.badge", title: "打开 终端", subtitle: "TV 键 · 双击"))
+
+        let longPress = ActionHUDFormatter.payload(
+            for: .menu,
+            trigger: .longPress,
+            action: .customShortcut(CustomShortcut(keyCode: 49, modifiersRawValue: CGEventFlags.maskCommand.rawValue, displayText: "⌘空格"))
+        )
+        #expect(longPress == ActionHUDPayload(symbolName: "keyboard", title: "⌘空格", subtitle: "菜单键 · 长按"))
+    }
 }
 
 private extension AppSettings {

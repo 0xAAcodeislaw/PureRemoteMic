@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ActionPickerTarget: Identifiable, Equatable {
     let button: RemoteButton
@@ -318,6 +320,10 @@ public struct MainWindowView: View {
                                 onRecordShortcut: { trigger in
                                     uiState.pickerTarget = nil
                                     uiState.recorderTarget = (button, trigger)
+                                },
+                                onPickApp: { trigger in
+                                    uiState.pickerTarget = nil
+                                    pickApplication(for: button, trigger: trigger)
                                 }
                             )
                         }
@@ -368,6 +374,10 @@ public struct MainWindowView: View {
                                 onRecordShortcut: { trigger in
                                     uiState.pickerTarget = nil
                                     uiState.recorderTarget = (button, trigger)
+                                },
+                                onPickApp: { trigger in
+                                    uiState.pickerTarget = nil
+                                    pickApplication(for: button, trigger: trigger)
                                 }
                             )
                         }
@@ -579,6 +589,11 @@ public struct MainWindowView: View {
                     set: { model.toggleLaunchAtLogin($0) }
                 ))
 
+                Toggle("按键触发时显示极简 HUD 浮窗提示", isOn: Binding(
+                    get: { model.settings.showActionHUD },
+                    set: { model.setShowActionHUD($0) }
+                ))
+
                 Picker("外观主题", selection: Binding(
                     get: { model.settings.appearance },
                     set: { model.setAppearance($0) }
@@ -588,6 +603,26 @@ public struct MainWindowView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            Section("配置备份与恢复") {
+                HStack(spacing: 10) {
+                    Text("将所有按键映射与偏好保存为 JSON 文件，方便重装或换机恢复（不包含本机蓝牙 UUID）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("导出配置…") {
+                        model.exportSettingsBackup()
+                    }
+                    Button("导入配置…") {
+                        model.importSettingsBackup()
+                    }
+                }
+                if let message = model.backupStatusMessage {
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("系统权限") {
@@ -635,6 +670,21 @@ public struct MainWindowView: View {
         .padding(.bottom, 8)
     }
 
+    private func pickApplication(for button: RemoteButton, trigger: ButtonTrigger) {
+        DispatchQueue.main.async {
+            let panel = NSOpenPanel()
+            panel.title = "选择要打开或切换的应用"
+            panel.allowedContentTypes = [.application]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let target = AppLaunchTarget.fromAppURL(url)
+            model.updateButtonAction(button: button, trigger: trigger, action: .launchApp(target))
+        }
+    }
+
     private func batterySymbol(for level: Int) -> String {
         switch level {
         case 0...10: return "battery.0percent"
@@ -661,6 +711,7 @@ private struct ButtonMappingCard: View {
     let onActionChange: (ButtonTrigger, ButtonAction) -> Void
     let onRepeatChange: (Bool) -> Void
     let onRecordShortcut: (ButtonTrigger) -> Void
+    let onPickApp: (ButtonTrigger) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -761,6 +812,9 @@ private struct ButtonMappingCard: View {
                 },
                 onRecordShortcut: {
                     onRecordShortcut(trigger)
+                },
+                onPickApp: {
+                    onPickApp(trigger)
                 }
             )
         }
@@ -772,6 +826,19 @@ private struct ActionPickerPopoverView: View {
     let currentAction: ButtonAction
     let onSelect: (ButtonAction) -> Void
     let onRecordShortcut: () -> Void
+    let onPickApp: () -> Void
+
+    private var launchAppTitle: String {
+        if case .launchApp(let target) = currentAction {
+            return "打开 \(target.displayName)（点击重选…）"
+        }
+        return "打开 / 切换指定 App…"
+    }
+
+    private var isLaunchAppSelected: Bool {
+        if case .launchApp = currentAction { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -781,26 +848,44 @@ private struct ActionPickerPopoverView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
 
-            HStack(spacing: 8) {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Button {
+                        onSelect(.none)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("无动作")
+                            if currentAction == .none {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+
+                    Button {
+                        onRecordShortcut()
+                    } label: {
+                        Label("自定义录制…", systemImage: "keyboard")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                }
+
                 Button {
-                    onSelect(.none)
+                    onPickApp()
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("无动作")
-                        if currentAction == .none {
+                    HStack(spacing: 5) {
+                        Image(systemName: "app.badge")
+                        Text(launchAppTitle)
+                            .lineLimit(1)
+                        if isLaunchAppSelected {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 10, weight: .bold))
                         }
                     }
                     .frame(maxWidth: .infinity)
-                }
-                .controlSize(.small)
-
-                Button {
-                    onRecordShortcut()
-                } label: {
-                    Label("自定义录制…", systemImage: "keyboard")
-                        .frame(maxWidth: .infinity)
                 }
                 .controlSize(.small)
             }

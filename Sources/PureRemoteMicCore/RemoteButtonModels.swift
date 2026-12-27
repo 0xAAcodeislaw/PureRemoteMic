@@ -181,6 +181,33 @@ struct CustomShortcut: Codable, Equatable, Hashable {
     let displayText: String
 }
 
+struct AppLaunchTarget: Codable, Equatable, Hashable {
+    let bundleIdentifier: String?
+    let bundlePath: String
+    let displayName: String
+
+    static func fromAppURL(_ url: URL) -> AppLaunchTarget {
+        let bundle = Bundle(url: url)
+        let bundleID = bundle?.bundleIdentifier
+        let rawDisplay = FileManager.default.displayName(atPath: url.path)
+        let trimmedDisplay = rawDisplay.hasSuffix(".app")
+            ? String(rawDisplay.dropLast(4))
+            : rawDisplay
+        let infoName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+        let fallbackName = url.deletingPathExtension().lastPathComponent
+        let finalName = [trimmedDisplay, infoName ?? "", fallbackName]
+            .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            ?? fallbackName
+
+        return AppLaunchTarget(
+            bundleIdentifier: bundleID,
+            bundlePath: url.path,
+            displayName: finalName
+        )
+    }
+}
+
 enum ButtonActionCategory: String, CaseIterable, Identifiable {
     case common = "常用键"
     case media = "媒体与音量"
@@ -264,6 +291,8 @@ enum ButtonAction: Codable, Equatable, Hashable {
     case scrollDown
     // 自定义快捷键
     case customShortcut(CustomShortcut)
+    // 打开 / 切换指定 App
+    case launchApp(AppLaunchTarget)
 
     var displayName: String {
         switch self {
@@ -308,6 +337,7 @@ enum ButtonAction: Codable, Equatable, Hashable {
         case .scrollUp: return "向上滚动"
         case .scrollDown: return "向下滚动"
         case .customShortcut(let shortcut): return shortcut.displayText
+        case .launchApp(let target): return "打开 \(target.displayName)"
         }
     }
 

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import ServiceManagement
+import UniformTypeIdentifiers
 
 @MainActor
 public final class AppModel: ObservableObject {
@@ -24,6 +25,7 @@ public final class AppModel: ObservableObject {
     @Published var accessibilityGranted = false
     @Published var hidStatusText = "未启动"
     @Published var testToneStatus: String?
+    @Published var backupStatusMessage: String?
     @Published var launchAtLogin = false
     @Published var settings: AppSettings
 
@@ -31,6 +33,7 @@ public final class AppModel: ObservableObject {
     private let audioEngine = VirtualAudioEngine()
     private let keyRemapper = HIDKeyRemapper()
     private let eventSuppressor = NativeEventSuppressor()
+    private let actionHUD = ActionHUDController()
     private lazy var bleManager: XiaomiBLEManager = {
         let remembered = settings.lastPeripheralUUID.flatMap(UUID.init(uuidString:))
         let manager = XiaomiBLEManager(rememberedPeripheralUUID: remembered)
@@ -47,9 +50,14 @@ public final class AppModel: ObservableObject {
                 self?.activeButtons = buttons
             }
         }
-        listener.onActionTriggered = { [weak self] _, _, action in
+        listener.onActionTriggered = { [weak self] button, trigger, action in
             guard self != nil else { return }
             ActionInjector.perform(action)
+            if action != .none {
+                Task { @MainActor in
+                    self?.showActionHUDIfEnabled(button: button, trigger: trigger, action: action)
+                }
+            }
         }
         listener.onStatusChanged = { [weak self] text in
             Task { @MainActor in
@@ -78,6 +86,7 @@ public final class AppModel: ObservableObject {
     private var softwareVoiceKeyHeld = false
     private var monitorTimer: Timer?
     private var audioDecayTimer: Timer?
+    private var backupStatusClearWorkItem: DispatchWorkItem?
     private var lastAudioLevelPublishedAt: TimeInterval = 0
     private var hasStarted = false
 
@@ -164,6 +173,9 @@ public final class AppModel: ObservableObject {
         monitorTimer = nil
         audioDecayTimer?.invalidate()
         audioDecayTimer = nil
+        backupStatusClearWorkItem?.cancel()
+        backupStatusClearWorkItem = nil
+        actionHUD.hideImmediately()
 
         releaseSoftwareVoiceKeyIfNeeded()
         restoreFallbackDefaultInputIfNeeded()
@@ -343,6 +355,89 @@ public final class AppModel: ObservableObject {
         settings.appearance = appearance
         settingsStore.save(settings)
         applyAppearance()
+    }
+
+    func setShowActionHUD(_ enabled: Bool) {
+        settings.showActionHUD = enabled
+        settingsStore.save(settings)
+        if enabled {
+            actionHUD.show(
+                ActionHUDPayload(
+                    symbolName: "sparkles",
+                    title: "HUD 浮窗提示已开启",
+                    subtitle: "按键触发时轻提示"
+                ),
+                duration: 1.0
+            )
+        } else {
+            actionHUD.hideImmediately()
+        }
+    }
+
+    func exportSettingsBackup() {
+        let panel = NSSavePanel()
+        panel.title = "导出 PureRemoteMic 配置"
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "PureRemoteMic-config.json"
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try settingsStore.encodeBackup(settings: settings, appVersion: Self.appVersion)
+            try data.write(to: url, options: .atomic)
+            showBackupStatus("已导出配置至 \(url.lastPathComponent)")
+        } catch {
+            showBackupStatus("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    func importSettingsBackup() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 PureRemoteMic 配置"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let imported = try settingsStore.decodeBackup(data: data, preserving: settings)
+            settings = imported
+            settingsStore.save(imported)
+            applyAppearance()
+            configureAudioOutput()
+            reapplyHIDPipeline()
+            showBackupStatus("已导入配置（\(url.lastPathComponent)）")
+            if settings.showActionHUD {
+                actionHUD.show(
+                    ActionHUDPayload(
+                        symbolName: "square.and.arrow.down",
+                        title: "已导入配置",
+                        subtitle: url.lastPathComponent
+                    ),
+                    duration: 1.0
+                )
+            }
+        } catch {
+            showBackupStatus("导入失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func showActionHUDIfEnabled(button: RemoteButton, trigger: ButtonTrigger, action: ButtonAction) {
+        guard settings.showActionHUD,
+              let payload = ActionHUDFormatter.payload(for: button, trigger: trigger, action: action)
+        else { return }
+        actionHUD.show(payload)
+    }
+
+    private func showBackupStatus(_ message: String) {
+        backupStatusMessage = message
+        backupStatusClearWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.backupStatusMessage = nil
+        }
+        backupStatusClearWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: item)
     }
 
     func applyAppearance() {
